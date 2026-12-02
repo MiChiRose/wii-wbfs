@@ -1,0 +1,140 @@
+import CryptoKit
+import Foundation
+import JavaScriptCore
+
+struct WiiTile {
+    let id: String
+    let title: String
+    let folderName: String
+    let gameCube: Bool
+}
+
+struct WiiTileReport: Sendable {
+    let installedFiles: Int
+    let standardBanners: Int
+    let errors: [String]
+}
+
+final class WiiTileBuilder {
+    private let context: JSContext
+    private let makeTile: JSValue
+    private let checkBanner: JSValue
+    private let base: String
+    private let forwarder: String
+    private let key: String
+    private let genericBanner: String
+    private var channelIDs: [String: String]
+    private let preferences: UserDefaults
+
+    init(keyFile: URL, assets: URL, preferences: UserDefaults = .standard) throws {
+        let commonKey = try Self.readSharedKey(keyFile)
+        guard let context = JSContext() else {
+            throw BatchIssue("Не удалось запустить генератор плиток.")
+        }
+        let digest: @convention(block) (String, String) -> String = { algorithm, string in
+            guard let data = Data(base64Encoded: string) else { return "" }
+            switch algorithm {
+            case "SHA-1": return Data(Insecure.SHA1.hash(data: data)).base64EncodedString()
+            case "SHA-256": return Data(SHA256.hash(data: data)).base64EncodedString()
+            default: return ""
+            }
+        }
+        context.setObject(digest, forKeyedSubscript: "nativeDigest" as NSString)
+        let script = assets.appendingPathComponent("tile-engine.js")
+        context.evaluateScript(try String(contentsOf: script, encoding: .utf8), withSourceURL: script)
+        guard let makeTile = context.objectForKeyedSubscript("makeWiiTile"), !makeTile.isUndefined,
+              let checkBanner = context.objectForKeyedSubscript("checkWiiBanner"), !checkBanner.isUndefined else {
+            throw BatchIssue("Генератор плиток не загрузился.")
+        }
+        self.context = context
+        self.makeTile = makeTile
+        self.checkBanner = checkBanner
+        key = commonKey.base64EncodedString()
+        base = try Data(contentsOf: assets.appendingPathComponent("universal-base.wxd")).base64EncodedString()
+        forwarder = try Data(contentsOf: assets.appendingPathComponent("USBLoaderGXForwarderSD.dol")).base64EncodedString()
+        let bannerWad = try Data(contentsOf: assets.appendingPathComponent("loader-banner.wad"))
+        guard let prepareBanner = context.objectForKeyedSubscript("prepareWiiBanner"), !prepareBanner.isUndefined else {
+            throw BatchIssue("Генератор стандартного баннера не загрузился.")
+        }
+        genericBanner = try Self.run(prepareBanner, in: context, arguments: [bannerWad.base64EncodedString(), key])
+        self.preferences = preferences
+        channelIDs = preferences.dictionary(forKey: "wiiTileIDs") as? [String: String] ?? [:]
+        guard checkBanner.call(withArguments: [genericBanner, "Wii"])?.toBool() == true else {
+            throw BatchIssue("Проверка стандартного баннера для меню Wii не прошла.")
+        }
+    }
+
+    func make(_ tile: WiiTile, gameBanner: Data?) throws -> (wad: Data, standardBanner: Bool) {
+        // These discs have banners known to cause trouble when used as channel banners.
+        let useStandard = tile.gameCube || ["SBL", "SSQ"].contains(String(tile.id.prefix(3)))
+        let candidate = useStandard ? nil : gameBanner?.base64EncodedString()
+        let banner = candidate.flatMap { encoded in
+            checkBanner.call(withArguments: [encoded, tile.title])?.toBool() == true ? encoded : nil
+        }
+        let id = try channelID(for: tile.id)
+
+        let encoded = try Self.run(makeTile, in: context,
+                                   arguments: [tile.id, id, tile.title, banner ?? genericBanner, base, forwarder, key])
+        guard let wad = Data(base64Encoded: encoded) else {
+            throw BatchIssue("Не удалось получить готовый WAD.")
+        }
+        return (wad, banner == nil)
+    }
+
+    private static func run(_ function: JSValue, in context: JSContext, arguments: [String]) throws -> String {
+        var completed: Result<String, BatchIssue>?
+        let callback: @convention(block) (String, String) -> Void = { encoded, error in
+            if !error.isEmpty {
+                completed = .failure(BatchIssue(error))
+            } else if !encoded.isEmpty {
+                completed = .success(encoded)
+            } else {
+                completed = .failure(BatchIssue("Генератор плиток вернул пустой результат."))
+            }
+        }
+        context.setObject(callback, forKeyedSubscript: "tileFinished" as NSString)
+        defer { context.setObject(NSNull(), forKeyedSubscript: "tileFinished" as NSString) }
+        _ = function.call(withArguments: arguments)
+        guard let completed else {
+            throw BatchIssue("Генератор плитки завершился без результата.")
+        }
+        return try completed.get()
+    }
+
+    func saveChannelIDs() {
+        preferences.set(channelIDs, forKey: "wiiTileIDs")
+    }
+
+    static func readSharedKey(_ file: URL) throws -> Data {
+        guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size == 16 || size == 1024 else {
+            throw BatchIssue("Выбери файл keys.bin из резервной копии обычной Wii (BootMii).")
+        }
+        let reader = try FileHandle(forReadingFrom: file)
+        defer { try? reader.close() }
+        try reader.seek(toOffset: size == 16 ? 0 : 0x114)
+        let result = try reader.read(upToCount: 16) ?? Data()
+        let fingerprint = SHA256.hash(data: result).map { String(format: "%02x", $0) }.joined()
+        guard fingerprint == "de38aeab4fe0c36d828a47e6fd315100e7ce234d3b00aa25e6ad6f5ff2824af8" else {
+            throw BatchIssue("Этот ключ не подходит. Выбери keys.bin из резервной копии BootMii для Wii.")
+        }
+        return result
+    }
+
+    private func channelID(for gameID: String) throws -> String {
+        if let existing = channelIDs[gameID] { return existing }
+        let digits = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        let digest = Array(SHA256.hash(data: Data(gameID.utf8)))
+        let startingPoint = (Int(digest[0]) << 16 | Int(digest[1]) << 8 | Int(digest[2])) % 46_656
+        let used = Set(channelIDs.values)
+        for offset in 0..<46_656 {
+            let n = (startingPoint + offset) % 46_656
+            let candidate = "9" + String([digits[n / 1296], digits[n / 36 % 36], digits[n % 36]])
+            if !used.contains(candidate) {
+                channelIDs[gameID] = candidate
+                return candidate
+            }
+        }
+        throw BatchIssue("Не осталось свободных кодов плиток.")
+    }
+}

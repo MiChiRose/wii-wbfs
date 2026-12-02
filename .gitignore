@@ -1,0 +1,11 @@
+.DS_Store
+/build/
+/dist/
+/.swiftpm/
+/node_modules/
+*.app/
+*.iso
+*.wbfs
+*.wbf[0-9]
+*.wad
+*.bin

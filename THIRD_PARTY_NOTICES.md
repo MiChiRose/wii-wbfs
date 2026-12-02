@@ -1,0 +1,13 @@
+# Third-party components
+
+Wii WBFS is authored by Yura Menschikov and licensed under GPL-2.0-only.
+`scripts/build.sh` verifies the upstream archives and assets before assembling the application.
+
+| Component | Used for | Upstream source |
+| --- | --- | --- |
+| Wiimms ISO Tools 3.05a, by Wiimm (GPL-2.0) | Wii ISO conversion and WBFS handling | [Project and downloads](https://wit.wiimm.de/) · [Sources](https://github.com/Wiimm/wiimms-iso-tools) |
+| X-Channel Manager Wii, by Hackerman696 (GPL-2.0-only) | Wii channel assembly and validation | [Pinned source](https://github.com/Hackerman696/x-channel-manager-wii/tree/405d74457684bac8194179b2c88f6eeb6a1ced78) · [Upstream notices](https://github.com/Hackerman696/x-channel-manager-wii/blob/405d74457684bac8194179b2c88f6eeb6a1ced78/THIRD_PARTY_NOTICES.md) |
+| WiiGSC 1.1 ModMii Edition, by XFlak and Ingunar, based on work by WiiCrazy / I.R.on | Channel template and SD forwarder, including DacoTaco’s OpenDolBoot / nboot | [ModMii releases](https://github.com/modmii/modmii.github.io/releases) · [OpenDolBoot](https://github.com/DacoTaco/OpenDolBoot) |
+| USB Loader GX (GPL-2.0) | Standard banner from the published UNEO forwarder | [Source](https://github.com/wiidev/usbloadergx) · [Forwarder asset](https://github.com/wiidev/usbloadergx/blob/0eb2244f711e6ab5eab78518ba236306c362c753/USBLoaderGX_forwarder%5BUNEO%5D.wad) |
+| aes-js (MIT) | AES helper used by the channel generator | [Source](https://github.com/ricmoo/aes-js/tree/v3.1.2) |
+| esbuild (MIT) | Builds the JavaScriptCore bundle | [Source](https://github.com/evanw/esbuild/tree/v0.27.4) |

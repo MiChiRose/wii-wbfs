@@ -1,0 +1,104 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+project="$PWD"
+cache="$project/build"
+downloads="$cache/downloads"
+vendor="$cache/vendor"
+channels="$vendor/x-channel-manager-wii-main"
+wit="$vendor/wit-v3.05a-r8638-mac"
+node_deps="$vendor/node"
+product="$project/dist/Wii WBFS.app"
+
+for command in swiftc lipo codesign node npm curl shasum; do
+    if ! command -v "$command" >/dev/null; then
+        printf 'Required build tool missing: %s\n' "$command" >&2
+        exit 1
+    fi
+done
+
+mkdir -p "$downloads" "$channels" "$node_deps" "$project/dist"
+stage="$(mktemp -d "$cache/package.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+
+fetch() {
+    local name="$1" hash="$2" url="$3" archive
+    archive="$downloads/$name"
+    if [[ ! -f "$archive" ]] || ! printf '%s  %s\n' "$hash" "$archive" | shasum -a 256 -c --status; then
+        curl -fLsS --retry 2 "$url" -o "$stage/$name"
+        printf '%s  %s\n' "$hash" "$stage/$name" | shasum -a 256 -c
+        mv -f "$stage/$name" "$archive"
+    fi
+}
+
+fetch x-channel-manager.tar.gz a4819b08ef0e03983860379b4b67980541947ae1a95ef7f5dc805a8de9a56649 \
+    https://codeload.github.com/Hackerman696/x-channel-manager-wii/tar.gz/405d74457684bac8194179b2c88f6eeb6a1ced78
+fetch usbloadergx-uneo.wad 17fed08e433b4baccf020fbf73aa28c8b7a21426d82f909ecb1281410521b3cb \
+    'https://raw.githubusercontent.com/wiidev/usbloadergx/0eb2244f711e6ab5eab78518ba236306c362c753/USBLoaderGX_forwarder%5BUNEO%5D.wad'
+fetch wit.tar.gz 670fd1920eb0390ecdc2553942df71f0ced43c63c8e83588a23705b569d25213 \
+    https://wit.wiimm.de/download/wit-v3.05a-r8638-mac.tar.gz
+
+tar -xzf "$downloads/x-channel-manager.tar.gz" --strip-components 1 -C "$channels"
+tar -xzf "$downloads/wit.tar.gz" -C "$vendor"
+cp scripts/package.json scripts/package-lock.json "$node_deps/"
+npm ci --prefix "$node_deps" --cache "$cache/npm-cache" --prefer-offline --ignore-scripts --no-audit --no-fund --userconfig /dev/null --registry https://registry.npmjs.org
+
+app="$stage/Wii WBFS.app"
+macos="$app/Contents/MacOS"
+resources="$app/Contents/Resources"
+tiles="$resources/Wii Tiles"
+notices="$resources/Source"
+wit_notes="$resources/Wiimms ISO Tools"
+mkdir -p "$macos" "$tiles" "$notices" "$wit_notes"
+cp Info.plist "$app/Contents/"
+cp "$wit/bin/wit" "$macos/wit"
+cp "$wit/gpl-2.0.txt" "$wit_notes/GPL-2.0.txt"
+cp "$wit/doc/wit-source.txt" "$wit_notes/Source.txt"
+cp "$channels/assets/wiigsc-v1.1/"{universal-base.wxd,USBLoaderGXForwarderSD.dol} "$tiles/"
+cp "$downloads/usbloadergx-uneo.wad" "$tiles/loader-banner.wad"
+cp "$channels/THIRD_PARTY_NOTICES.md" "$notices/X-Channel Manager Wii notices.md"
+cp "$downloads/x-channel-manager.tar.gz" "$notices/x-channel-manager-wii-source.tar.gz"
+cp "$node_deps/node_modules/aes-js/LICENSE.txt" "$notices/aes-js license.txt"
+cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
+tar -czf "$notices/Wii WBFS source.tar.gz" Info.plist Icon.swift WBFSApp.swift ConverterModel.swift \
+    Batch.swift WiiTiles.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md docs scripts
+
+NODE_PATH="$node_deps/node_modules" "$node_deps/node_modules/.bin/esbuild" TileEngine.ts \
+    --bundle --platform=browser --format=iife --target=safari16 --minify --legal-comments=eof \
+    --outfile="$tiles/tile-engine.js"
+
+swiftc -module-cache-path "$cache/SwiftModuleCache" Icon.swift -o "$stage/render-icon"
+"$stage/render-icon" "$stage/AppIcon.png"
+node - "$stage/AppIcon.png" "$resources/AppIcon.icns" <<'JS'
+const fs = require("node:fs");
+const [source, output] = process.argv.slice(2);
+const png = fs.readFileSync(source);
+const header = Buffer.alloc(16);
+header.write("icns", 0);
+header.writeUInt32BE(png.length + 16, 4);
+header.write("ic10", 8);
+header.writeUInt32BE(png.length + 8, 12);
+fs.writeFileSync(output, Buffer.concat([header, png]));
+JS
+
+for arch in arm64 x86_64; do
+    swiftc -swift-version 6 -warnings-as-errors -O -target "${arch}-apple-macosx13.0" \
+        -module-cache-path "$cache/SwiftModuleCache" \
+        Batch.swift ConverterModel.swift WiiTiles.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
+done
+lipo -create "$stage/WiiWBFS-arm64" "$stage/WiiWBFS-x86_64" -output "$macos/WiiWBFS"
+codesign --force --sign - "$macos/wit"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+
+if [[ -e "$product" ]]; then
+    mv "$product" "$stage/previous.app"
+fi
+if ! mv "$app" "$product"; then
+    if [[ -e "$stage/previous.app" ]]; then
+        mv "$stage/previous.app" "$product"
+    fi
+    exit 1
+fi
+printf 'Built %s\n' "$product"
