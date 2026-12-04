@@ -19,8 +19,12 @@ const stem = file => path.basename(file, path.extname(file));
 const imageKey = file => path.join(path.dirname(file), stem(file).toLowerCase());
 
 function createWit(executable, signal) {
-  // Cygwin accepts drive-letter paths with forward slashes. Other argument values remain literal.
-  const argument = value => process.platform === 'win32' && path.isAbsolute(value) ? value.replaceAll('\\', '/') : value;
+  function argument(value) {
+    if (process.platform !== 'win32' || !path.isAbsolute(value)) return value;
+    const portable = value.replaceAll('\\', '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '');
+    // The POSIX form keeps non-ASCII paths in Cygwin's UTF-8 locale.
+    return portable.replace(/^([a-z]):\//i, (_, drive) => '/cygdrive/' + drive.toLowerCase() + '/');
+  }
   return async (...args) => {
     check(signal);
     try {
