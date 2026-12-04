@@ -11,7 +11,7 @@ wit="$vendor/wit-v3.05a-r8638-mac"
 node_deps="$vendor/node"
 product="$project/dist/Wii WBFS.app"
 
-for command in swiftc lipo codesign node npm curl shasum; do
+for command in swiftc lipo codesign sips iconutil node npm curl shasum; do
     if ! command -v "$command" >/dev/null; then
         printf 'Required build tool missing: %s\n' "$command" >&2
         exit 1
@@ -50,7 +50,8 @@ resources="$app/Contents/Resources"
 tiles="$resources/Wii Tiles"
 notices="$resources/Source"
 wit_notes="$resources/Wiimms ISO Tools"
-mkdir -p "$macos" "$tiles" "$notices" "$wit_notes"
+mkdir -p "$macos" "$tiles" "$notices" "$wit_notes" "$resources/Console Art"
+cp Assets/Consoles/*.png "$resources/Console Art/"
 cp Info.plist "$app/Contents/"
 cp "$wit/bin/wit" "$macos/wit"
 cp "$wit/gpl-2.0.txt" "$wit_notes/GPL-2.0.txt"
@@ -62,7 +63,7 @@ cp "$downloads/x-channel-manager.tar.gz" "$notices/x-channel-manager-wii-source.
 cp "$node_deps/node_modules/aes-js/LICENSE.txt" "$notices/aes-js license.txt"
 cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
 tar -czf "$notices/Wii WBFS source.tar.gz" Info.plist Icon.swift WBFSApp.swift ConverterModel.swift \
-    Batch.swift WiiTiles.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md docs scripts
+    Batch.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md Assets docs scripts
 
 NODE_PATH="$node_deps/node_modules" "$node_deps/node_modules/.bin/esbuild" TileEngine.ts \
     --bundle --platform=browser --format=iife --target=safari16 --minify --legal-comments=eof \
@@ -70,22 +71,19 @@ NODE_PATH="$node_deps/node_modules" "$node_deps/node_modules/.bin/esbuild" TileE
 
 swiftc -module-cache-path "$cache/SwiftModuleCache" Icon.swift -o "$stage/render-icon"
 "$stage/render-icon" "$stage/AppIcon.png"
-node - "$stage/AppIcon.png" "$resources/AppIcon.icns" <<'JS'
-const fs = require("node:fs");
-const [source, output] = process.argv.slice(2);
-const png = fs.readFileSync(source);
-const header = Buffer.alloc(16);
-header.write("icns", 0);
-header.writeUInt32BE(png.length + 16, 4);
-header.write("ic10", 8);
-header.writeUInt32BE(png.length + 8, 12);
-fs.writeFileSync(output, Buffer.concat([header, png]));
-JS
+iconset="$stage/WiiWBFSIcon.iconset"
+mkdir "$iconset"
+for points in 16 32 128 256 512; do
+    doubled=$((points * 2))
+    sips -z "$points" "$points" "$stage/AppIcon.png" --out "$iconset/icon_${points}x${points}.png" >/dev/null
+    sips -z "$doubled" "$doubled" "$stage/AppIcon.png" --out "$iconset/icon_${points}x${points}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$resources/WiiWBFSIcon.icns"
 
 for arch in arm64 x86_64; do
     swiftc -swift-version 6 -warnings-as-errors -O -target "${arch}-apple-macosx13.0" \
         -module-cache-path "$cache/SwiftModuleCache" \
-        Batch.swift ConverterModel.swift WiiTiles.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
+        Batch.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
 done
 lipo -create "$stage/WiiWBFS-arm64" "$stage/WiiWBFS-x86_64" -output "$macos/WiiWBFS"
 codesign --force --sign - "$macos/wit"

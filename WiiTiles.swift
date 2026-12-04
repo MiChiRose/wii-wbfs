@@ -15,7 +15,12 @@ struct WiiTileReport: Sendable {
     let errors: [String]
 }
 
-final class WiiTileBuilder {
+protocol WiiTileBuilding {
+    func make(_ tile: WiiTile, gameBanner: Data?) throws -> (wad: Data, standardBanner: Bool)
+    func saveChannelIDs()
+}
+
+final class WiiTileBuilder: WiiTileBuilding {
     private let context: JSContext
     private let makeTile: JSValue
     private let checkBanner: JSValue
@@ -103,6 +108,16 @@ final class WiiTileBuilder {
 
     func saveChannelIDs() {
         preferences.set(channelIDs, forKey: "wiiTileIDs")
+    }
+
+    static func locateKey(
+        on card: URL?, in source: URL?, saved: URL?,
+        validating: (URL) -> Bool = { (try? WiiTileBuilder.readSharedKey($0)) != nil }
+    ) -> URL? {
+        let candidates = [card, source].compactMap { $0 }.flatMap { folder in
+            [folder.appendingPathComponent("keys.bin"), folder.appendingPathComponent("bootmii/keys.bin")]
+        } + [saved].compactMap { $0 }
+        return candidates.first(where: validating)
     }
 
     static func readSharedKey(_ file: URL) throws -> Data {

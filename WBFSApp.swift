@@ -4,9 +4,12 @@ import SwiftUI
 
 @main
 struct WBFSApp: App {
+    @AppStorage("appearanceTheme") private var theme: AppTheme = .green
+    @StateObject private var tutorial = TutorialController()
+
     var body: some Scene {
         Window("Wii WBFS", id: "main") {
-            ConverterView()
+            ConverterView(theme: theme, tutorial: tutorial)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
@@ -14,35 +17,223 @@ struct WBFSApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
+
+        Settings {
+            ThemeSettings(theme: $theme, tutorial: tutorial)
+        }
     }
 }
 
-private struct Palette {
+enum AppTheme: String, CaseIterable {
+    case green, wii, gameCube, wiiU
+
+    var title: String {
+        switch self {
+        case .green: "Зелёная"
+        case .wii: "Nintendo Wii"
+        case .gameCube: "GameCube"
+        case .wiiU: "Wii U"
+        }
+    }
+
+    var corner: CGFloat {
+        switch self {
+        case .green: 13
+        case .wii: 17
+        case .gameCube: 8
+        case .wiiU: 12
+        }
+    }
+}
+
+struct Palette {
+    private struct Colors {
+        let canvas: UInt32
+        let side: UInt32
+        let panel: UInt32
+        let ink: UInt32
+        let muted: UInt32
+        let action: UInt32
+        let accent: UInt32
+    }
+
+    let theme: AppTheme
     let dark: Bool
     let highContrast: Bool
+    private let colors: Colors
 
-    var canvas: Color { dark ? Color(red: 0.075, green: 0.105, blue: 0.11) : Color(red: 0.973, green: 0.982, blue: 0.978) }
-    var side: Color { dark ? Color(red: 0.10, green: 0.14, blue: 0.145) : Color(red: 0.921, green: 0.951, blue: 0.94) }
-    var panel: Color { dark ? Color(red: 0.13, green: 0.17, blue: 0.175) : .white }
-    var ink: Color { dark ? Color(red: 0.93, green: 0.97, blue: 0.96) : Color(red: 0.075, green: 0.16, blue: 0.145) }
-    var muted: Color { highContrast ? ink : dark ? Color(red: 0.69, green: 0.77, blue: 0.75) : Color(red: 0.29, green: 0.37, blue: 0.35) }
-    var line: Color { ink.opacity(highContrast ? 0.46 : dark ? 0.14 : 0.15) }
-    var action: Color { Color(red: 0.09, green: 0.39, blue: 0.31) }
-    var accent: Color { dark ? Color(red: 0.52, green: 0.86, blue: 0.72) : action }
+    init(theme: AppTheme, dark: Bool, highContrast: Bool) {
+        self.theme = theme
+        self.dark = dark
+        self.highContrast = highContrast
+        colors = switch (theme, dark) {
+        case (.green, false):
+            Colors(canvas: 0xF8FAF9, side: 0xEBF3F0, panel: 0xFFFFFF, ink: 0x132925,
+                   muted: 0x4A5E59, action: 0x17634F, accent: 0x17634F)
+        case (.green, true):
+            Colors(canvas: 0x131B1C, side: 0x1A2425, panel: 0x212B2D, ink: 0xEDF7F5,
+                   muted: 0xB0C4BF, action: 0x17634F, accent: 0x85DBB8)
+        case (.wii, false):
+            Colors(canvas: 0xF7FBFD, side: 0xE7F2F8, panel: 0xFFFFFF, ink: 0x172D3E,
+                   muted: 0x415969, action: 0x14648D, accent: 0x14648D)
+        case (.wii, true):
+            Colors(canvas: 0x101D27, side: 0x142733, panel: 0x1B3040, ink: 0xE9F7FF,
+                   muted: 0xB7D1E1, action: 0x14648D, accent: 0x87D9FF)
+        case (.gameCube, false):
+            Colors(canvas: 0xF0EEF8, side: 0xE4DDF3, panel: 0xFCFAFF, ink: 0x261943,
+                   muted: 0x51426F, action: 0x56369A, accent: 0x56369A)
+        case (.gameCube, true):
+            Colors(canvas: 0x171129, side: 0x211738, panel: 0x2C2147, ink: 0xF3EBFF,
+                   muted: 0xCBBDE7, action: 0x623EAA, accent: 0xCBB4FF)
+        case (.wiiU, false):
+            Colors(canvas: 0xF0F6FD, side: 0xE5EFFB, panel: 0xFBFDFF, ink: 0x142A48,
+                   muted: 0x395578, action: 0x2459A1, accent: 0x2459A1)
+        case (.wiiU, true):
+            Colors(canvas: 0x101D33, side: 0x152747, panel: 0x21385B, ink: 0xEBF5FF,
+                   muted: 0xB9CAE2, action: 0x26599E, accent: 0xA3C7FF)
+        }
+    }
+
+    var sidebar: Palette {
+        theme == .wiiU && !dark ? Palette(theme: theme, dark: true, highContrast: highContrast) : self
+    }
+
+    var canvas: Color { color(colors.canvas) }
+    var side: Color { color(colors.side) }
+    var panel: Color { color(colors.panel) }
+    var ink: Color { color(colors.ink) }
+    var muted: Color { highContrast ? ink : color(colors.muted) }
+    var line: Color { ink.opacity(highContrast ? 0.65 : dark ? 0.18 : 0.15) }
+    var action: Color { color(colors.action) }
+    var accent: Color { color(colors.accent) }
     var subtleAccent: Color { accent.opacity(dark ? 0.13 : 0.085) }
-    var warning: Color { dark ? Color(red: 1, green: 0.72, blue: 0.60) : Color(red: 0.62, green: 0.23, blue: 0.14) }
+    var success: Color { color(dark ? 0x9BE4BB : 0x22684B) }
+    var warning: Color { color(dark ? 0xFFBC9C : 0x9E3B24) }
+
+    private func color(_ rgb: UInt32) -> Color {
+        Color(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 0xFF) / 255,
+              blue: Double(rgb & 0xFF) / 255)
+    }
+}
+
+struct ThemeSettings: View {
+    @Binding var theme: AppTheme
+    var tutorial: TutorialController? = nil
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @FocusState private var focusedTheme: AppTheme?
+
+    private var palette: Palette {
+        Palette(theme: theme, dark: colorScheme == .dark, highContrast: contrast == .increased)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 17) {
+            Text("Оформление")
+                .font(.system(size: 23, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                ForEach(AppTheme.allCases, id: \.self) { option in
+                    themeButton(option)
+                }
+            }
+            if let tutorial {
+                Divider()
+                Button {
+                    if NSApp.keyWindow?.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" {
+                        NSApp.keyWindow?.close()
+                    }
+                    openWindow(id: "main")
+                    tutorial.start()
+                } label: {
+                    Label("Показать обучение", systemImage: "play.circle")
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 450)
+        .foregroundStyle(palette.ink)
+        .background(palette.canvas)
+    }
+
+    private func themeButton(_ option: AppTheme) -> some View {
+        let chosen = theme == option
+        return Button {
+            theme = option
+        } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                ThemeSample(palette: Palette(theme: option, dark: palette.dark, highContrast: palette.highContrast))
+                    .accessibilityHidden(true)
+                HStack(spacing: 8) {
+                    Text(option.title)
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer(minLength: 4)
+                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(chosen ? palette.accent : palette.muted)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(9)
+            .background { RaisedSurface(palette: palette, radius: 12) }
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(chosen || focusedTheme == option ? palette.accent : palette.line,
+                              lineWidth: chosen || focusedTheme == option ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focused($focusedTheme, equals: option)
+        .accessibilityAddTraits(chosen ? [.isSelected] : [])
+    }
+}
+
+private struct ThemeSample: View {
+    let palette: Palette
+
+    var body: some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 7) {
+                Capsule().fill(palette.sidebar.ink).frame(width: 33, height: 4)
+                Capsule().fill(palette.sidebar.accent).frame(width: 21, height: 4)
+                RaisedSurface(palette: palette, radius: 4)
+                    .frame(width: 43, height: 15)
+            }
+            .padding(.leading, 11)
+            Spacer(minLength: 0)
+            ConsoleArt(theme: palette.theme)
+                .foregroundStyle(palette.accent)
+                .frame(width: 83, height: 59)
+                .padding(.trailing, 9)
+        }
+        .frame(height: 65)
+        .background { ThemeBackdrop(palette: palette.sidebar, sidebar: true) }
+        .foregroundStyle(palette.sidebar.accent)
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(palette.line))
+    }
 }
 
 struct ConverterView: View {
+    let theme: AppTheme
     @StateObject private var model: ConverterModel
+    @ObservedObject private var tutorial: TutorialController
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(model: ConverterModel = ConverterModel()) {
+    init(theme: AppTheme = .green, model: ConverterModel = ConverterModel(),
+         tutorial: TutorialController = TutorialController()) {
+        self.theme = theme
+        self.tutorial = tutorial
         _model = StateObject(wrappedValue: model)
     }
 
-    private var palette: Palette { Palette(dark: colorScheme == .dark, highContrast: contrast == .increased) }
+    private var palette: Palette {
+        Palette(theme: theme, dark: colorScheme == .dark, highContrast: contrast == .increased)
+    }
+
+    private var showingTutorial: Bool {
+        tutorial.step != nil && !model.busy && model.prepareConflict == nil && model.spacePrompt == nil
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -50,27 +241,57 @@ struct ConverterView: View {
                 .frame(width: 236)
             Rectangle().fill(palette.line).frame(width: 1)
             VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 25) {
-                        pageTitle
-                        locations
-                        tileOptions
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 25) {
+                            pageTitle
+                            operationPicker
+                            locations
+                            if model.mode != .doctor { tileOptions }
+                        }
+                        .padding(.horizontal, 36)
+                        .padding(.top, 42)
+                        .padding(.bottom, 25)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
+                        .id("tutorial-top")
                     }
-                    .padding(.horizontal, 36)
-                    .padding(.top, 42)
-                    .padding(.bottom, 25)
-                    .frame(maxWidth: 720)
-                    .frame(maxWidth: .infinity)
+                    .task(id: showingTutorial) {
+                        if showingTutorial { reader.scrollTo("tutorial-top", anchor: .top) }
+                    }
                 }
                 Rectangle().fill(palette.line).frame(height: 1)
                 footer
             }
-            .background(palette.canvas)
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .background { ThemeBackdrop(palette: palette) }
         }
         .foregroundStyle(palette.ink)
         .tint(palette.action)
         .frame(minWidth: 805, idealWidth: 925, minHeight: 550, idealHeight: 636)
-        .onAppear { model.refreshDrives() }
+        .disabled(showingTutorial)
+        .accessibilityHidden(showingTutorial)
+        .overlayPreferenceValue(TutorialAnchors.self) { anchors in
+            if showingTutorial, let step = tutorial.step {
+                TutorialOverlay(step: step, anchors: anchors, palette: palette,
+                                onNext: tutorial.advance, onBack: tutorial.goBack, onFinish: tutorial.finish)
+            }
+        }
+        .onAppear {
+            model.refreshDrives()
+            tutorial.showOnFirstLaunch()
+        }
+        .sheet(item: $model.prepareConflict) { conflict in
+            PrepareConflictSheet(conflict: conflict, palette: palette) { update in
+                model.resolvePrepareConflict(conflict, update: update)
+            }
+        }
+        .sheet(item: $model.spacePrompt) { prompt in
+            CardSpaceSheet(prompt: prompt, palette: palette) { model.continueOnCard(with: $0) }
+        }
+        .sheet(item: $model.shownVerification) { report in
+            GameDoctorSheet(report: report, palette: palette)
+        }
         .onReceive(volumeChanges) { _ in model.refreshDrives() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshDrives()
@@ -90,11 +311,14 @@ struct ConverterView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 23) {
             HStack(spacing: 11) {
-                Image(systemName: "opticaldisc")
-                    .font(.system(size: 18, weight: .semibold))
+                ConsoleArt(theme: theme)
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(palette.action, in: RoundedRectangle(cornerRadius: 11))
+                    .frame(width: theme == .green ? 36 : 61, height: 40)
+                    .background {
+                        if theme == .green {
+                            RaisedSurface(palette: palette.sidebar, radius: 11, prominent: true)
+                        }
+                    }
                     .accessibilityHidden(true)
                 Text("Wii WBFS")
                     .font(.system(size: 20, weight: .semibold))
@@ -132,7 +356,7 @@ struct ConverterView: View {
                                  ? "Проверяю накопители…"
                                  : "Подключи SD-карту или USB-накопитель.")
                                 .font(.system(size: 12))
-                                .foregroundStyle(palette.muted)
+                                .foregroundStyle(palette.sidebar.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 8)
@@ -141,7 +365,7 @@ struct ConverterView: View {
                                 PlaceButton(
                                     title: drive.name, detail: drive.detail,
                                     icon: drive.network ? "network" : "externaldrive",
-                                    active: sourceIsOn(drive.url), palette: palette
+                                    active: sourceIsOn(drive.url), palette: palette.sidebar
                                 ) {
                                     model.selectSource(startingAt: drive.url)
                                 }
@@ -149,8 +373,13 @@ struct ConverterView: View {
                                 .contextMenu {
                                     Button("Выбрать папку с играми…") { model.selectSource(startingAt: drive.url) }
                                         .disabled(model.busy)
-                                    Button("Выбрать место для копии…") { model.selectParent(startingAt: drive.url) }
-                                        .disabled(drive.readOnly || model.busy)
+                                    if model.mode.writesToCard {
+                                        Button("Переносить на этот накопитель") { model.setParent(drive.url) }
+                                            .disabled(drive.readOnly || model.busy)
+                                    } else if model.mode == .prepare {
+                                        Button("Выбрать место для копии…") { model.selectParent(startingAt: drive.url) }
+                                            .disabled(drive.readOnly || model.busy)
+                                    }
                                 }
                             }
                         }
@@ -158,18 +387,34 @@ struct ConverterView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            if #available(macOS 14.0, *) {
+                SettingsLink {
+                    Label("Оформление…", systemImage: "paintbrush")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(palette.sidebar.accent)
+                .help("Настройки оформления")
+            }
         }
         .padding(.horizontal, 13)
         .padding(.top, 45)
         .padding(.bottom, 16)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.side)
+        .foregroundStyle(palette.sidebar.ink)
+        .tint(palette.sidebar.accent)
+        .environment(\.colorScheme, palette.sidebar.dark ? .dark : .light)
+        .background { ThemeBackdrop(palette: palette.sidebar, sidebar: true) }
     }
 
     private func sidebarTitle(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(palette.muted)
+            .foregroundStyle(palette.sidebar.muted)
             .accessibilityAddTraits(.isHeader)
             .padding(.leading, 11)
     }
@@ -177,7 +422,7 @@ struct ConverterView: View {
     private func place(_ title: String, icon: String, directory: FileManager.SearchPathDirectory) -> some View {
         let url = FileManager.default.urls(for: directory, in: .userDomainMask).first
         return PlaceButton(title: title, detail: nil, icon: icon,
-                           active: url.map(sourceIsOn) ?? false, palette: palette) {
+                           active: url.map(sourceIsOn) ?? false, palette: palette.sidebar) {
             model.selectSource(startingAt: url)
         }
         .disabled(model.busy)
@@ -189,40 +434,125 @@ struct ConverterView: View {
     }
 
     private var pageTitle: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("Подготовка игр")
-                .font(.system(size: 35, weight: .semibold))
-                .tracking(-1.1)
-                .accessibilityAddTraits(.isHeader)
-            Text("Конвертация образов и создание плиток для меню Wii.")
-                .font(.system(size: 14))
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(model.mode == .doctor ? "Игровой доктор" : "Подготовка игр")
+                    .font(.system(size: 35, weight: .semibold))
+                    .tracking(-1.1)
+                    .accessibilityAddTraits(.isHeader)
+                Text(model.mode == .doctor
+                     ? "Проверка образов Wii и GameCube перед переносом."
+                     : "Конвертация образов и создание плиток для меню Wii.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.muted)
+            }
+            if theme != .green {
+                Spacer(minLength: 0)
+                ConsoleArt(theme: theme)
+                    .frame(width: 92, height: 62)
+                    .padding(.horizontal, 8)
+                    .background { RaisedSurface(palette: palette, radius: theme.corner, recessed: true) }
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var operationPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                modeRow(BatchMode.allCases)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    modeRow([.prepare, .tilesOnly, .transfer])
+                    modeRow([.sync, .doctor])
+                }
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { RaisedSurface(palette: palette, radius: theme.corner - 3, recessed: true) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Режим")
+
+            Text(modeDescription)
+                .font(.system(size: 12))
                 .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(model.busy)
+    }
+
+    private func modeRow(_ modes: [BatchMode]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(modes, id: \.self) { mode in
+                let title = switch mode {
+                case .prepare: "Подготовить игры"
+                case .tilesOnly: "Только плитки"
+                case .transfer: "На SD-карту"
+                case .sync: "Обновить SD"
+                case .doctor: "Игровой доктор"
+                }
+                let selected = model.mode == mode
+                Button {
+                    model.mode = mode
+                } label: {
+                    Text(title)
+                        .font(.system(size: 13, weight: .medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(selected ? Color.white : palette.ink)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 30)
+                        .background {
+                            if selected { RaisedSurface(palette: palette, radius: max(5, theme.corner - 6), prominent: true) }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+                .opacity(model.busy ? 0.65 : 1)
+                .tutorialTarget(.mode(mode))
+            }
+        }
+    }
+
+    private var modeDescription: String {
+        switch model.mode {
+        case .prepare: "Преобразует образы и собирает отдельную папку."
+        case .tilesOnly: "Добавляет WAD в wad/Wii Game Tiles внутри готовой папки. Образы остаются на месте."
+        case .transfer: "Копирует готовые игры и WAD в корень выбранного накопителя."
+        case .sync: "Принимает ISO и WBFS, добавляет новые игры и обновляет изменившиеся файлы на карте."
+        case .doctor: "Можно проверить отдельный образ, готовую папку или всю SD-карту."
         }
     }
 
     private var locations: some View {
         VStack(alignment: .leading, spacing: 9) {
-            sectionTitle("Папки")
+            sectionTitle(model.mode == .doctor ? "Что проверить" : "Папки")
             VStack(spacing: 0) {
                 locationRow(
-                    icon: "folder", label: "Исходная папка",
-                    title: model.source?.lastPathComponent ?? "Папка с играми",
+                    icon: model.mode == .doctor ? "doc.text.magnifyingglass" : "folder",
+                    label: sourceLabel,
+                    title: model.source?.lastPathComponent ?? (model.mode == .doctor ? "Образ или папка с играми" : "Папка с играми"),
                     detail: model.source?.deletingLastPathComponent().path,
                     button: "Выбрать…", shortcut: true,
                     action: { model.selectSource() }
                 )
-                Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
-                locationRow(
-                    icon: "folder.badge.plus", label: "Куда сохранить",
-                    title: currentOutput?.lastPathComponent ?? "Готовая копия",
-                    detail: model.parent?.path ?? "По умолчанию рядом с исходной папкой",
-                    button: "Изменить…", shortcut: false,
-                    action: { model.selectParent() }
-                )
+                if model.mode != .tilesOnly && model.mode != .doctor {
+                    Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
+                    locationRow(
+                        icon: model.mode.writesToCard ? "sdcard" : "folder.badge.plus",
+                        label: model.mode.writesToCard ? "Корень SD-карты" : "Куда сохранить",
+                        title: currentOutput?.lastPathComponent ??
+                            (model.mode.writesToCard ? "Выбери накопитель" : "Готовая копия"),
+                        detail: model.destination?.path ??
+                            (model.mode == .prepare ? "По умолчанию рядом с исходной папкой" : nil),
+                        button: "Выбрать…", shortcut: false,
+                        action: { model.selectParent() }
+                    )
+                }
             }
-            .background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(palette.line))
-            if model.customDestination && model.source != nil {
+            .background { RaisedSurface(palette: palette, radius: theme.corner) }
+            if model.mode == .prepare && model.customDestination && model.source != nil {
                 Button("Вернуть расположение рядом с исходной папкой") { model.useSiblingFolder() }
                     .buttonStyle(.borderless)
                     .font(.system(size: 12))
@@ -231,6 +561,14 @@ struct ConverterView: View {
             }
         }
         .disabled(model.busy)
+    }
+
+    private var sourceLabel: String {
+        switch model.mode {
+        case .doctor: "Файл или папка"
+        case .prepare, .sync: "Исходная папка"
+        case .tilesOnly, .transfer: "Готовая папка"
+        }
     }
 
     private var currentOutput: URL? {
@@ -256,7 +594,9 @@ struct ConverterView: View {
             }
             Spacer(minLength: 10)
             if shortcut {
-                Button(button, action: action).keyboardShortcut("o", modifiers: .command)
+                Button(button, action: action)
+                    .keyboardShortcut("o", modifiers: .command)
+                    .tutorialTarget(.source)
             } else {
                 Button(button, action: action)
             }
@@ -266,48 +606,78 @@ struct ConverterView: View {
         .frame(minHeight: 66)
     }
 
+    private var tileOptionTitle: String {
+        model.mode.writesToCard ? "Создать недостающие плитки" : "Создать плитки для меню Wii"
+    }
+
+    private var tileToggle: Binding<Bool> {
+        switch model.mode {
+        case .sync: $model.syncTiles
+        case .transfer: $model.createMissingTiles
+        default: $model.createTiles
+        }
+    }
+
     private var tileOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("Параметры")
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 13) {
-                    iconBadge("square.grid.2x2")
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Плитки для меню Wii").font(.system(size: 14, weight: .semibold))
-                        Text("Отдельный ярлык для каждой игры.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.muted)
+                if model.mode == .prepare {
+                    HStack(spacing: 13) {
+                        iconBadge("stethoscope")
+                        Toggle(isOn: $model.verifyPrepared) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Проверить игры").font(.system(size: 14, weight: .semibold))
+                                Text("Проверка готовых образов перед сохранением папки.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.muted)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
                     }
-                    Spacer(minLength: 10)
-                    HStack(spacing: 8) {
-                        Text(model.createTiles ? "Включено" : "Выключено")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(model.createTiles ? palette.accent : palette.muted)
-                            .accessibilityHidden(true)
-                        Toggle("Создать плитки для меню Wii", isOn: $model.createTiles)
+                    .padding(14)
+                    Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
+                }
+                if model.mode != .tilesOnly {
+                    HStack(spacing: 13) {
+                        iconBadge("square.grid.2x2")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(tileOptionTitle).font(.system(size: 14, weight: .semibold))
+                            Text(model.mode.writesToCard
+                                 ? "Готовые WAD переносятся с играми."
+                                 : "Отдельный ярлык для каждой игры.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        Toggle(tileOptionTitle, isOn: tileToggle)
                             .toggleStyle(.switch)
                             .labelsHidden()
-                            .accessibilityLabel("Создать плитки для меню Wii")
+                            .accessibilityLabel(tileOptionTitle)
                     }
+                    .padding(14)
                 }
-                .padding(14)
-                if model.createTiles {
-                    Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
+                if model.needsTileBuilder {
+                    if model.mode != .tilesOnly {
+                        Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
+                    }
                     HStack {
-                        Text(model.hasKeyFile ? "Ключ BootMii выбран" : "Выбери keys.bin из копии BootMii")
+                        Text(model.hasKeyFile ? "Ключ BootMii найден" : model.mode.writesToCard
+                             ? "Если ключ есть на карте, приложение использует его."
+                             : "Выбери keys.bin из копии BootMii")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 12)
                         Button(model.hasKeyFile ? "Заменить…" : "Выбрать keys.bin…") { model.selectKey() }
                     }
-                    .padding(.leading, 59)
+                    .padding(.leading, model.mode == .tilesOnly ? 14 : 59)
                     .padding(.trailing, 14)
                     .padding(.vertical, 10)
                 }
             }
-            .background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(palette.line))
+            .background { RaisedSurface(palette: palette, radius: theme.corner) }
         }
         .disabled(model.busy)
     }
@@ -337,6 +707,10 @@ struct ConverterView: View {
                         .foregroundStyle(palette.accent)
                 }
                 Spacer()
+                if let report = model.verificationReport {
+                    Button("Отчёт о проверке") { model.shownVerification = report }
+                        .controlSize(.large)
+                }
                 if case let .done(result) = model.status {
                     Button("Показать в Finder") { NSWorkspace.shared.open(result.folder) }
                         .controlSize(.large)
@@ -347,13 +721,12 @@ struct ConverterView: View {
                         .keyboardShortcut(.cancelAction)
                         .disabled(isCancelling)
                 } else {
-                    Button(action: model.convert) {
+                    Button { model.convert() } label: {
                         Label(retryTitle, systemImage: "arrow.right")
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 7)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(GlassButtonStyle(palette: palette))
                     .disabled(!model.canConvert)
                     .keyboardShortcut(.defaultAction)
                 }
@@ -363,7 +736,9 @@ struct ConverterView: View {
         .padding(.vertical, 15)
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
-        .background(palette.panel)
+        .background {
+            LinearGradient(colors: [palette.panel, palette.side], startPoint: .top, endPoint: .bottom)
+        }
     }
 
     private var isCancelling: Bool {
@@ -373,13 +748,24 @@ struct ConverterView: View {
 
     private var retryTitle: String {
         if case .error = model.status { return "Повторить" }
-        return "Преобразовать"
+        switch model.mode {
+        case .prepare: return "Преобразовать"
+        case .tilesOnly: return "Создать плитки"
+        case .transfer: return "Скопировать на карту"
+        case .sync: return "Обновить карту"
+        case .doctor: return "Проверить"
+        }
     }
 
     @ViewBuilder private var status: some View {
         switch model.status {
         case .idle:
-            statusLine("checkmark.shield", "Готовые файлы подходят для FAT32. Исходники сохраняются.", tint: palette.muted)
+            let message = model.mode == .prepare
+                ? "Готовые файлы подходят для FAT32. Исходники сохраняются."
+                : model.mode == .sync ? "Обновляются только файлы из выбранной папки. Остальные игры и apps сохраняются."
+                    : model.mode == .doctor ? "Целостность образов проверяется на Mac. Запуск проверяется на Wii."
+                        : "Существующие файлы сохраняются."
+            statusLine("checkmark.shield", message, tint: palette.muted)
         case let .running(progress):
             HStack(spacing: 9) {
                 Text(progress?.activity ?? "Проверяю папки и файлы…")
@@ -391,30 +777,59 @@ struct ConverterView: View {
                         .foregroundStyle(palette.muted)
                 }
             }
-            if let progress, progress.completed > 0 {
+            if let progress, progress.total > 0, progress.completed > 0 {
                 ProgressView(value: Double(progress.completed), total: Double(progress.total))
             } else {
                 ProgressView()
             }
         case .cancelling:
-            statusLine("stop.circle", "Отменяю и убираю незавершённую копию…", tint: palette.muted)
+            statusLine("stop.circle", model.mode == .doctor ? "Останавливаю проверку…" : "Отменяю и убираю незавершённую копию…",
+                       tint: palette.muted)
         case .cancelled:
             statusLine("xmark.circle", "Отменено. Можно изменить папки или запустить заново.", tint: palette.muted)
         case let .done(result):
             let size = ByteCountFormatter.string(fromByteCount: result.bytes, countStyle: .file)
             VStack(alignment: .leading, spacing: 4) {
-                statusLine("checkmark.circle.fill", "Готово · \(size)", tint: palette.accent)
-                let details = result.tiles.map { " · Плиток для YAWM: \($0.installedFiles)" } ?? ""
-                Text("Преобразовано: \(result.converted) · Скопировано: \(result.copiedWii + result.gameCube + result.other)" + details)
+                let completion = result.bytes == 0 && (model.mode != .prepare || result.skippedExisting > 0) &&
+                    result.tiles?.errors.isEmpty != false
+                    ? "Готово · Новых файлов нет"
+                    : "Готово · \(size)"
+                statusLine("checkmark.circle.fill", completion, tint: palette.success)
+                let copies = result.copiedWii + result.gameCube + result.other
+                let tiles = result.tiles?.installedFiles ?? 0
+                let summary = switch model.mode {
+                case .prepare: "Преобразовано: \(result.converted) · Скопировано: \(copies)" +
+                    (result.skippedExisting > 0 ? " · Пропущено: \(result.skippedExisting)" : "") +
+                    (result.tiles == nil ? "" : " · Плиток для YAWM: \(tiles)")
+                case .tilesOnly: "Создано плиток: \(tiles)"
+                case .transfer: "Перенесено игр: \(copies) · Плиток: \(tiles)"
+                case .sync: "Преобразовано: \(result.converted) · Скопировано: \(copies) · Плиток: \(tiles)"
+                case .doctor: ""
+                }
+                Text(summary)
                     .font(.system(size: 12))
                     .foregroundStyle(palette.muted)
                 if let tiles = result.tiles, !tiles.errors.isEmpty {
                     statusLine("exclamationmark.circle", "Ошибок плиток: \(tiles.errors.count). Отчёт в папке WAD.", tint: palette.warning)
                 }
             }
+        case let .diagnosed(report):
+            VStack(alignment: .leading, spacing: 4) {
+                let hasFailures = report.failed > 0
+                let heading = model.mode == .prepare ? "Папка не сохранена" : "Проверка завершена"
+                statusLine(hasFailures ? "exclamationmark.triangle" : "checkmark.circle",
+                           heading + " · " + report.summary, tint: hasFailures ? palette.warning : palette.success)
+                if let first = report.findings.first(where: { $0.outcome == .failed }) {
+                    Text(first.file)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
         case let .error(message):
             VStack(alignment: .leading, spacing: 4) {
-                statusLine("exclamationmark.triangle.fill", "Копию не удалось подготовить", tint: palette.warning)
+                statusLine("exclamationmark.triangle.fill", "Не удалось завершить операцию", tint: palette.warning)
                 Text(message)
                     .font(.system(size: 12))
                     .foregroundStyle(palette.muted)
@@ -430,6 +845,210 @@ struct ConverterView: View {
         Label(message, systemImage: image)
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(tint)
+    }
+}
+
+private struct PrepareConflictSheet: View {
+    let conflict: PrepareConflict
+    let palette: Palette
+    let decide: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Label("Папка WBFS уже существует", systemImage: "folder.badge.questionmark")
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text(conflict.existing.lastPathComponent)
+                .font(.system(size: 14, weight: .semibold))
+                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Обновить папку — добавить новые игры и пропустить уже сохранённые.")
+                Text("Создать копию — подготовить все игры в папку «\(conflict.next.lastPathComponent)».")
+            }
+            .foregroundStyle(palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                Button("Отмена") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Создать новую") { decide(false) }
+                Button("Обновить папку") { decide(true) }
+                    .buttonStyle(GlassButtonStyle(palette: palette))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(23)
+        .frame(width: 505)
+        .foregroundStyle(palette.ink)
+        .background { ThemeBackdrop(palette: palette) }
+    }
+}
+
+private struct GameDoctorSheet: View {
+    let report: GameDoctorReport
+    let palette: Palette
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Отчёт о проверке")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(report.summary)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.muted)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(GameDoctorFinding.Outcome.reportOrder, id: \.self) { outcome in
+                        ForEach(report.findings.filter { $0.outcome == outcome }) { finding in
+                            findingRow(finding)
+                            Divider()
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line))
+            HStack {
+                Text("Запуск и управление проверяются на Wii.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.muted)
+                Spacer()
+                Button("Готово") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 590, height: 455)
+        .foregroundStyle(palette.ink)
+        .background(palette.canvas)
+    }
+
+    private func findingRow(_ finding: GameDoctorFinding) -> some View {
+        let (icon, label, tint): (String, String, Color) = switch finding.outcome {
+        case .passed: ("checkmark.circle", "Проверено", palette.success)
+        case .notes: ("info.circle", "С примечанием", palette.muted)
+        case .skipped: ("minus.circle", "Пропущено", palette.warning)
+        case .failed: ("exclamationmark.triangle", "Ошибка", palette.warning)
+        }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(label, systemImage: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(finding.title).font(.system(size: 14, weight: .semibold))
+            }
+            Text(finding.file)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(palette.muted)
+                .textSelection(.enabled)
+            Text(finding.checks)
+                .font(.system(size: 12))
+                .textSelection(.enabled)
+            ForEach(finding.notes, id: \.self) { note in
+                Text(note)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.muted)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 11)
+    }
+}
+
+private struct CardSpaceSheet: View {
+    private final class Selection: ObservableObject {
+        @Published var ids: Set<String>
+
+        init(_ ids: Set<String>) { self.ids = ids }
+    }
+
+    let prompt: CardSpacePrompt
+    let palette: Palette
+    let onContinue: (Set<String>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var selection: Selection
+
+    init(prompt: CardSpacePrompt, palette: Palette, onContinue: @escaping (Set<String>) -> Void) {
+        self.prompt = prompt
+        self.palette = palette
+        self.onContinue = onContinue
+        _selection = StateObject(wrappedValue: Selection(prompt.selected))
+    }
+
+    private var required: Int64 { prompt.required(for: selection.ids) }
+    private var fits: Bool { required <= prompt.available }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("На карте не хватает места")
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("Выбери игры, которые хочешь перенести. Сними галочки с остальных.")
+                .foregroundStyle(palette.muted)
+
+            HStack {
+                LabeledContent("Свободно", value: storage(prompt.available))
+                Spacer(minLength: 24)
+                LabeledContent("Выбрано", value: storage(required))
+                    .foregroundStyle(fits ? palette.ink : palette.warning)
+            }
+            .font(.callout.monospacedDigit())
+
+            List(prompt.games) { game in
+                Toggle(isOn: Binding(
+                    get: { selection.ids.contains(game.id) },
+                    set: { checked in
+                        if checked { selection.ids.insert(game.id) }
+                        else { selection.ids.remove(game.id) }
+                    }
+                )) {
+                    HStack {
+                        Text(game.title)
+                        Spacer(minLength: 12)
+                        Text(game.bytes == 0 ? "Уже на карте" : storage(game.bytes))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.muted)
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .padding(.vertical, 3)
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: palette.theme.corner))
+            .frame(height: 290)
+            .accessibilityLabel("Игры для переноса")
+
+            HStack {
+                if !fits {
+                    Text("Сними игры ещё на \(storage(required - prompt.available)).")
+                        .font(.callout)
+                        .foregroundStyle(palette.warning)
+                }
+                Spacer()
+                Button("Отмена") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Далее") { onContinue(selection.ids) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(selection.ids.isEmpty || !fits)
+            }
+        }
+        .padding(24)
+        .frame(width: 590)
+        .foregroundStyle(palette.ink)
+        .background(palette.canvas)
+    }
+
+    private func storage(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
 

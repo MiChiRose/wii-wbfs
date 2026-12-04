@@ -47,24 +47,47 @@ struct MountedDrive: Identifiable, Equatable, Sendable {
 
 @MainActor
 final class ConverterModel: ObservableObject {
-    enum Status {
+    enum Status: Sendable {
         case idle
         case running(BatchProgress?)
         case cancelling
         case cancelled
         case done(BatchResult)
+        case diagnosed(GameDoctorReport)
         case error(String)
     }
 
+    @Published var mode: BatchMode = .prepare {
+        didSet {
+            updateOutputPlan()
+            clearMessage()
+        }
+    }
+    @Published var syncTiles = true {
+        didSet { clearMessage() }
+    }
+    @Published var createMissingTiles = false {
+        didSet { clearMessage() }
+    }
+    @Published private(set) var transferParent: URL?
     @Published private(set) var source: URL?
     @Published private(set) var parent: URL?
     @Published private(set) var output: URL?
     @Published private(set) var status: Status = .idle
+    @Published var spacePrompt: CardSpacePrompt?
+    @Published var prepareConflict: PrepareConflict?
+    @Published var shownVerification: GameDoctorReport?
     @Published private(set) var keyFile: URL?
     @Published private(set) var drives: [MountedDrive] = []
     @Published private(set) var driveScanInProgress = false
     @Published private(set) var hasScannedDrives = false
     @Published private(set) var customDestination = false
+    @Published var verifyPrepared: Bool {
+        didSet {
+            preferences.set(verifyPrepared, forKey: "verifyPreparedGames")
+            clearMessage()
+        }
+    }
     @Published var createTiles: Bool {
         didSet {
             preferences.set(createTiles, forKey: "createWiiTiles")
@@ -88,13 +111,45 @@ final class ConverterModel: ObservableObject {
         self.tool = tool
         self.tileAssets = tileAssets
         self.scan = scan
+        verifyPrepared = preferences.object(forKey: "verifyPreparedGames") as? Bool ?? true
         createTiles = preferences.object(forKey: "createWiiTiles") as? Bool ?? true
         keyFile = preferences.string(forKey: "wiiKeyFilePath").map { URL(fileURLWithPath: $0) }
     }
 
     var busy: Bool { runID != nil }
-    var hasKeyFile: Bool { keyFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
-    var canConvert: Bool { source != nil && parent != nil && !busy }
+    var hasKeyFile: Bool {
+        if mode.writesToCard {
+            return WiiTileBuilder.locateKey(on: transferParent, in: source, saved: keyFile) != nil
+        }
+        return keyFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
+    var destination: URL? {
+        switch mode {
+        case .prepare: parent
+        case .tilesOnly, .doctor: source
+        case .transfer, .sync: transferParent
+        }
+    }
+
+    var needsTileBuilder: Bool {
+        switch mode {
+        case .prepare: createTiles
+        case .tilesOnly: true
+        case .transfer: createMissingTiles
+        case .sync: syncTiles
+        case .doctor: false
+        }
+    }
+
+    var canConvert: Bool { source != nil && destination != nil && !busy }
+
+    var verificationReport: GameDoctorReport? {
+        switch status {
+        case let .diagnosed(report): report
+        case let .done(result): result.verification
+        default: nil
+        }
+    }
 
     func refreshDrives(clearError: Bool = false) {
         if clearError, case .error = status { clearMessage() }
@@ -119,14 +174,16 @@ final class ConverterModel: ObservableObject {
 
     func selectSource(startingAt location: URL? = nil) {
         guard !busy, let selected = pickFolder(
-            title: "Выбери папку с играми", start: location ?? source, canCreate: false
+            title: mode == .doctor ? "Выбери образ или папку с играми" : "Выбери папку с играми",
+            start: location ?? source, canCreate: false, canChooseFiles: mode == .doctor
         ) else { return }
         setSource(selected)
     }
 
     func selectParent(startingAt location: URL? = nil) {
-        guard !busy, let selected = pickFolder(
-            title: "Выбери, куда сохранить копию", start: location ?? parent, canCreate: true
+        guard !busy, mode != .tilesOnly, mode != .doctor, let selected = pickFolder(
+            title: mode.writesToCard ? "Открой корень SD-карты" : "Выбери, куда сохранить копию",
+            start: location ?? destination, canCreate: mode == .prepare
         ) else { return }
         setParent(selected)
     }
@@ -141,8 +198,12 @@ final class ConverterModel: ObservableObject {
 
     func setParent(_ selected: URL) {
         guard !busy else { return }
-        parent = selected
-        customDestination = true
+        if mode.writesToCard {
+            transferParent = selected
+        } else {
+            parent = selected
+            customDestination = true
+        }
         updateOutputPlan()
         clearMessage()
     }
@@ -156,7 +217,10 @@ final class ConverterModel: ObservableObject {
     }
 
     func clearMessage() {
-        if !busy { status = .idle }
+        if !busy {
+            status = .idle
+            prepareConflict = nil
+        }
     }
 
     func selectKey() {
@@ -180,23 +244,42 @@ final class ConverterModel: ObservableObject {
         }
     }
 
-    func convert() {
-        guard !busy, let source, let parent else { return }
+    func continueOnCard(with selected: Set<String>) {
+        guard let prompt = spacePrompt, !selected.isEmpty, prompt.required(for: selected) <= prompt.available else { return }
+        spacePrompt = nil
+        convert(selectedGames: selected)
+    }
+
+    func resolvePrepareConflict(_ conflict: PrepareConflict, update: Bool) {
+        guard prepareConflict?.id == conflict.id, mode == .prepare else { return }
+        prepareConflict = nil
+        convert(prepareDestination: update ? .update(conflict.existing) : .new(conflict.next))
+    }
+
+    func convert(selectedGames: Set<String>? = nil, prepareDestination: PrepareDestination? = nil) {
+        guard !busy, let source, let parent = destination else { return }
         clearMessage()
         guard let tool else {
             status = .error("В приложении отсутствует конвертер Wiimms ISO Tools.")
             return
         }
-        if createTiles && !hasKeyFile {
+        let mode = mode
+        if mode == .prepare, prepareDestination == nil, let conflict = Batch.prepareConflict(for: source, in: parent) {
+            prepareConflict = conflict
+            return
+        }
+        let confirmedDestination: PrepareDestination? = mode == .prepare
+            ? prepareDestination ?? .new(Batch.outputPlan(for: source, in: parent))
+            : nil
+        let merging: Bool = if case .update = confirmedDestination { true } else { false }
+        let makeTiles = needsTileBuilder
+        let verify = mode == .prepare && verifyPrepared
+        if !mode.writesToCard && !merging && makeTiles && !hasKeyFile {
             selectKey()
             guard hasKeyFile else { return }
         }
-        let selectedKey = createTiles ? keyFile : nil
+        let savedKey = keyFile
         let assets = tileAssets
-        if selectedKey != nil && assets == nil {
-            status = .error("В приложении отсутствует генератор плиток.")
-            return
-        }
 
         let id = UUID()
         let signal = BatchCancellation()
@@ -207,24 +290,52 @@ final class ConverterModel: ObservableObject {
         Task { [self] in
             let result: Status
             do {
-                let batchResult = try await Task.detached(priority: .userInitiated) { [weak self] in
-                    try Batch.validateFolders(source: source, parent: parent)
-                    try signal.check()
-                    let builder: WiiTileBuilder?
-                    if let selectedKey, let assets {
-                        builder = try WiiTileBuilder(keyFile: selectedKey, assets: assets)
-                    } else {
-                        builder = nil
-                    }
-                    return try Batch(tool: tool, cancellation: signal)
-                        .run(source: source, parent: parent, tileBuilder: builder) { progress in
-                            Task { @MainActor [weak self] in
-                                guard let self, self.runID == id, !signal.wasRequested else { return }
-                                self.status = .running(progress)
-                            }
+                result = try await Task.detached(priority: .userInitiated) { [weak self] () throws -> Status in
+                    func updateProgress(_ progress: BatchProgress) {
+                        Task { @MainActor [weak self] in
+                            guard let self, self.runID == id, !signal.wasRequested else { return }
+                            self.status = .running(progress)
                         }
+                    }
+                    let batch = Batch(tool: tool, cancellation: signal)
+                    try signal.check()
+                    if mode == .doctor {
+                        return .diagnosed(try batch.diagnose(source: source, progress: updateProgress))
+                    }
+                    try Batch.validateFolders(source: source, parent: parent, mode: mode)
+                    let key = mode.writesToCard
+                        ? WiiTileBuilder.locateKey(on: parent, in: source, saved: savedKey)
+                        : savedKey
+                    func makeBuilder() throws -> any WiiTileBuilding {
+                        guard let key else { throw MissingTileKey() }
+                        guard let assets else { throw BatchIssue("В приложении отсутствует генератор плиток.") }
+                        return try WiiTileBuilder(keyFile: key, assets: assets)
+                    }
+                    let deferredTiles = mode.writesToCard || merging
+                    let builder = try makeTiles && !deferredTiles ? makeBuilder() : nil
+                    let syncBuilder: (() throws -> any WiiTileBuilding)? = makeTiles && deferredTiles ? makeBuilder : nil
+                    return .done(try batch.run(source: source, parent: parent, mode: mode, tileBuilder: builder,
+                                               syncTileBuilder: syncBuilder, selectedGames: selectedGames,
+                                               verifyPrepared: verify, prepareDestination: confirmedDestination,
+                                               progress: updateProgress))
                 }.value
-                result = .done(batchResult)
+            } catch let failure as GameDoctorFailure where !signal.wasRequested {
+                result = .diagnosed(failure.report)
+            } catch let prompt as CardSpacePrompt where !signal.wasRequested {
+                runID = nil
+                cancellation = nil
+                status = .idle
+                spacePrompt = prompt
+                return
+            } catch is MissingTileKey where (mode.writesToCard || merging) && !signal.wasRequested {
+                runID = nil
+                cancellation = nil
+                status = .idle
+                selectKey()
+                if keyFile != nil && hasKeyFile {
+                    convert(selectedGames: selectedGames, prepareDestination: prepareDestination)
+                }
+                return
             } catch is CancellationError {
                 result = .cancelled
             } catch {
@@ -244,23 +355,32 @@ final class ConverterModel: ObservableObject {
     }
 
     private func updateOutputPlan() {
-        if let source, let parent {
-            output = Batch.outputPlan(for: source, in: parent)
-        } else {
+        switch mode {
+        case .prepare:
+            if let source, let parent {
+                output = Batch.prepareConflict(for: source, in: parent)?.existing ?? Batch.outputPlan(for: source, in: parent)
+            } else {
+                output = nil
+            }
+        case .tilesOnly:
+            output = source?.appendingPathComponent("wad/Wii Game Tiles", isDirectory: true)
+        case .transfer, .sync:
+            output = transferParent
+        case .doctor:
             output = nil
         }
     }
 
-    private func pickFolder(title: String, start: URL?, canCreate: Bool) -> URL? {
+    private func pickFolder(title: String, start: URL?, canCreate: Bool, canChooseFiles: Bool = false) -> URL? {
         let panel = NSOpenPanel()
         panel.title = title
         panel.message = title
         panel.prompt = "Выбрать"
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = canChooseFiles
         panel.canCreateDirectories = canCreate
         panel.allowsMultipleSelection = false
-        panel.directoryURL = start
+        panel.directoryURL = start.map { $0.hasDirectoryPath ? $0 : $0.deletingLastPathComponent() }
         return panel.runModal() == .OK ? panel.url : nil
     }
 }
