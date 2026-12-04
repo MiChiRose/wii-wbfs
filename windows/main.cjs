@@ -1,0 +1,175 @@
+'use strict';
+
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { createWit } = require('./images.cjs');
+const { runLibrary } = require('./library.cjs');
+const { createTileBuilder, readKey } = require('./tiles.cjs');
+
+const RESOURCES = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../build/windows-dev');
+const WIT = path.join(RESOURCES, 'wit', process.platform === 'win32' ? 'wit.exe' : 'wit');
+const TILES = path.join(RESOURCES, 'Wii Tiles');
+const renderer = pathToFileURL(path.join(__dirname, 'index.html')).href;
+const smoke = process.argv.find(argument => argument.startsWith('--smoke-output='));
+const state = { source: null, destination: null, key: null };
+let lastResult = null;
+let active = null;
+let closeAfterCancel = false;
+let preferences = {};
+
+async function loadPreferences() {
+  if (smoke) return;
+  const file = path.join(app.getPath('userData'), 'preferences.json');
+  try {
+    preferences = JSON.parse(await fs.readFile(file, 'utf8')) ?? {};
+    if (typeof preferences.key === 'string') state.key = preferences.key;
+  } catch { /* Defaults apply to a new installation. */ }
+}
+
+async function savePreferences() {
+  if (smoke) return;
+  const folder = app.getPath('userData');
+  const file = path.join(folder, 'preferences.json');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(file + '.tmp', JSON.stringify(preferences), { encoding: 'utf8', mode: 0o600 });
+  await fs.rename(file + '.tmp', file);
+}
+
+function resultError(error) {
+  if (error?.code === 'ENOSPC') return 'На накопителе закончилось свободное место.';
+  if (['EACCES', 'EPERM', 'EROFS'].includes(error?.code)) return 'Накопитель или папка недоступны для записи.';
+  return error?.message || 'Неизвестная ошибка.';
+}
+
+function setupHandlers(window) {
+  function handle(name, callback) {
+    ipcMain.handle(name, async (event, ...args) => {
+      if (event.sender !== window.webContents || event.senderFrame?.url !== renderer) {
+        throw new Error('Команда получена не из окна приложения.');
+      }
+      return callback(...args);
+    });
+  }
+
+  handle('state', () => ({ ...state }));
+  handle('pick', async (field, file = false) => {
+    if (active || !['source', 'destination', 'key'].includes(field)) return { ...state };
+    const properties = field === 'key' || (field === 'source' && file) ? ['openFile'] : ['openDirectory'];
+    const titles = { source: file ? 'Выбери образ игры' : 'Выбери папку с играми',
+      destination: 'Выбери папку или накопитель', key: 'Выбери keys.bin' };
+    const selected = await dialog.showOpenDialog(window, {
+      title: titles[field], properties,
+      ...(field === 'key' ? { filters: [{ name: 'Ключ BootMii', extensions: ['bin'] }] } : {})
+    });
+    if (selected.canceled) return { ...state };
+    const location = selected.filePaths[0];
+    try {
+      if (field === 'key') {
+        await readKey(location);
+        state.key = location;
+        preferences.key = location;
+        await savePreferences();
+      } else {
+        state[field] = location;
+        if (field === 'source') lastResult = null;
+      }
+      return { ...state };
+    } catch (error) {
+      return { ...state, error: resultError(error) };
+    }
+  });
+
+  handle('run', async options => {
+    if (active) return { status: 'error', message: 'Дождись окончания операции.' };
+    const { mode, choice, selected } = options ?? {};
+    const request = {
+      ...state, mode,
+      destination: mode === 'prepare' ? state.destination ?? (state.source && path.dirname(state.source)) : state.destination,
+      createTiles: options?.tiles === true, verifyImages: options?.verify === true,
+      choice: ['new', 'merge'].includes(choice) ? choice : undefined,
+      selected: Array.isArray(selected) ? selected.filter(id => typeof id === 'string' && /^(wii|gc):[A-Z0-9]{6}$/.test(id)).slice(0, 10_000) : undefined
+    };
+    if (['prepare', 'transfer', 'sync'].includes(mode) && !request.destination) {
+      return { status: 'error', message: 'Выбери, куда сохранить файлы.' };
+    }
+    const operation = new AbortController();
+    const { signal } = operation;
+    active = operation;
+    lastResult = null;
+    const wit = createWit(WIT, signal);
+    try {
+      const result = await runLibrary(request, {
+        wit, signal,
+        progress: (done, total, label) => window.webContents.send('progress', { done, total, label }),
+        makeTileBuilder: (key, root, source) =>
+          createTileBuilder({ key, root, source, assets: TILES, preferences, wit, signal })
+      });
+      if (result.status === 'done') {
+        lastResult = result.root;
+        try { await savePreferences(); } catch { /* The output is already committed. */ }
+      }
+      return result;
+    } catch (error) {
+      return signal.aborted ? { status: 'cancelled' } : { status: 'error', message: resultError(error) };
+    } finally {
+      active = null;
+      if (closeAfterCancel) setImmediate(() => window.close());
+    }
+  });
+
+  handle('cancel', () => { active?.abort(); });
+  handle('show-result', () => lastResult ? shell.openPath(lastResult) : undefined);
+}
+
+async function openWindow() {
+  await loadPreferences();
+  Menu.setApplicationMenu(null);
+  const window = new BrowserWindow({
+    title: 'Wii WBFS', icon: path.join(__dirname, 'icon.png'), width: 1020, height: 680, minWidth: 740, minHeight: 520, show: false,
+    backgroundColor: '#f1f6fa',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false
+    }
+  });
+  app.on('second-instance', () => {
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
+  window.on('close', event => {
+    if (!active) return;
+    event.preventDefault();
+    closeAfterCancel = true;
+    active.abort();
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  setupHandlers(window);
+  await window.loadFile(path.join(__dirname, 'index.html'));
+  if (smoke) {
+    const witVersion = await createWit(WIT)('VERSION');
+    const rendered = await window.webContents.executeJavaScript(
+      'window.wii.state().then(() => ({title: document.title, modes: document.querySelectorAll("[data-mode]").length}))'
+    );
+    if (rendered.title !== 'Wii WBFS' || rendered.modes !== 5 || !/3\.05a/i.test(witVersion)) {
+      throw new Error('Windows smoke test failed.');
+    }
+    await fs.writeFile(smoke.slice('--smoke-output='.length), JSON.stringify({ ...rendered, witVersion }));
+    app.quit();
+  } else {
+    window.show();
+  }
+}
+
+if (smoke || app.requestSingleInstanceLock()) {
+  app.whenReady().then(openWindow).catch(error => {
+    if (!smoke) dialog.showErrorBox('Wii WBFS', resultError(error));
+    console.error(error);
+    app.exit(1);
+  });
+} else {
+  app.quit();
+}
+app.on('window-all-closed', () => app.quit());

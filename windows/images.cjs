@@ -1,0 +1,253 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const FAT32_LIMIT = 0xffffffff;
+const GAME_ID = /^[A-Z0-9]{6}$/;
+const WII_MAGIC = 0x5d1c9ea3;
+const GAMECUBE_MAGIC = 0xc2339f3d;
+const EXTENSIONS = new Set(['.iso', '.wbfs', '.gcm', '.rvz', '.gcz', '.ciso', '.wdf', '.wia', '.wfbs', '.vbfs']);
+const exec = promisify(execFile);
+const check = signal => signal?.throwIfAborted();
+const extension = file => path.extname(file).toLowerCase();
+const partNumber = file => Number(extension(file).match(/^\.wbf([1-9][0-9]*)$/)?.[1] ?? 0);
+const stem = file => path.basename(file, path.extname(file));
+const imageKey = file => path.join(path.dirname(file), stem(file).toLowerCase());
+
+function createWit(executable, signal) {
+  // Cygwin accepts drive-letter paths with forward slashes. Other argument values remain literal.
+  const argument = value => process.platform === 'win32' && path.isAbsolute(value) ? value.replaceAll('\\', '/') : value;
+  return async (...args) => {
+    check(signal);
+    try {
+      const { stdout, stderr } = await exec(executable, args.map(argument), {
+        signal, shell: false, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8', TERM: 'dumb' }
+      });
+      return [stdout, stderr].filter(Boolean).join('\n');
+    } catch (error) {
+      check(signal);
+      if (error.code === 'ENOENT') throw new Error('Не удалось запустить Wiimms ISO Tools. Проверь комплект приложения.');
+      const output = [error.stdout, error.stderr].filter(Boolean).join('\n').trim();
+      throw new Error(output.split(/\r?\n/).slice(-6).join('\n') || error.message);
+    }
+  };
+}
+
+async function readAt(handle, length, offset = 0) {
+  const buffer = Buffer.alloc(length);
+  for (let n = 0; n < length;) {
+    const result = await handle.read(buffer, n, length - n, offset + n);
+    if (!result.bytesRead) throw new Error('Образ заканчивается раньше заголовка или таблицы файлов.');
+    n += result.bytesRead;
+  }
+  return buffer;
+}
+
+async function readHeader(file) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const header = await readAt(handle, 96);
+    const id = header.subarray(0, 6).toString('ascii');
+    const gameCube = header.readUInt32BE(28) === GAMECUBE_MAGIC;
+    if (!GAME_ID.test(id) || (!gameCube && header.readUInt32BE(24) !== WII_MAGIC)) {
+      throw new Error('Файл не распознан как образ диска Wii или GameCube.');
+    }
+    const title = header.subarray(32).toString('utf8').split('\0')[0].trim();
+    return { id, title, kind: gameCube ? 'gc' : 'wii', disc: gameCube ? header[6] : 0 };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function listFiles(root, signal) {
+  const files = [];
+  async function visit(folder) {
+    for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+      check(signal);
+      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+      const item = path.join(folder, entry.name);
+      if (entry.isDirectory()) await visit(item);
+      if (entry.isFile()) files.push(item);
+    }
+  }
+  await visit(root);
+  return files.sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
+}
+
+async function imageEntries(selection, signal) {
+  const selected = await fs.stat(selection);
+  const root = selected.isDirectory() ? selection : path.dirname(selection);
+  let files;
+  if (selected.isDirectory()) {
+    files = await listFiles(root, signal);
+  } else if (extension(selection) === '.wbfs' || partNumber(selection)) {
+    files = (await fs.readdir(root, { withFileTypes: true }))
+      .filter(entry => entry.isFile())
+      .map(entry => path.join(root, entry.name))
+      .filter(file => imageKey(file) === imageKey(selection));
+  } else {
+    files = [selection];
+  }
+
+  const bases = new Set(files.filter(file => extension(file) === '.wbfs').map(imageKey));
+  const splits = new Map();
+  for (const file of files.filter(partNumber)) {
+    const key = imageKey(file);
+    if (!splits.has(key)) splits.set(key, []);
+    splits.get(key).push(file);
+  }
+  const images = files.filter(file => EXTENSIONS.has(extension(file)) || (partNumber(file) && !bases.has(imageKey(file))));
+  return { root, files, images: images.map(file => ({
+    file,
+    parts: extension(file) === '.wbfs'
+      ? (splits.get(imageKey(file)) ?? []).sort((a, b) => partNumber(a) - partNumber(b)) : []
+  })) };
+}
+
+async function wbfsSize(entry) {
+  if (!entry.parts.every((file, index) => partNumber(file) === index + 1)) {
+    throw new Error('В наборе WBFS пропущена часть .wbf1, .wbf2 или следующая по номеру.');
+  }
+  const handle = await fs.open(entry.file, 'r');
+  let header;
+  try {
+    header = await readAt(handle, 12);
+  } finally {
+    await handle.close();
+  }
+  if (header.toString('ascii', 0, 4) !== 'WBFS' || header[8] < 9 || header[8] > 16) {
+    throw new Error('Некорректный заголовок WBFS.');
+  }
+  const expected = header.readUInt32BE(4) * 2 ** header[8];
+  const sizes = await Promise.all([entry.file, ...entry.parts].map(async file => (await fs.stat(file)).size));
+  if (!expected || sizes.some(size => size <= 0) || sizes.reduce((a, b) => a + b, 0) < expected) {
+    throw new Error('Образ WBFS неполный. Проверь загрузку и наличие всех частей.');
+  }
+  return sizes;
+}
+
+async function titleFromWit(wit, file, id) {
+  const output = await wit('LIST', '--sections', '--no-header', file);
+  const title = output.match(/^name=(.*)$/m)?.[1]?.trim();
+  return title || (stem(file).toUpperCase() === id ? path.basename(path.dirname(file)) : stem(file));
+}
+
+async function describe(entry, wit) {
+  const ext = extension(entry.file);
+  if (partNumber(entry.file)) throw new Error('Рядом с частью отсутствует основной файл .wbfs.');
+  if (ext === '.wfbs' || ext === '.vbfs') throw new Error('Проверь расширение. Для готового образа Wii используется .wbfs.');
+  if (!['.iso', '.gcm', '.wbfs'].includes(ext) || entry.file.toLowerCase().endsWith('.nkit.iso')) {
+    return { ...entry, skip: 'Для проверки и подготовки нужен обычный ISO, GCM для GameCube или WBFS.' };
+  }
+  if (ext === '.wbfs') {
+    const sizes = await wbfsSize(entry);
+    const response = await wit('ID6', entry.file);
+    const ids = response.split(/\s+/).filter(value => GAME_ID.test(value));
+    if (ids.length !== 1) throw new Error('Не удалось определить код игры в WBFS.');
+    return { ...entry, id: ids[0], title: await titleFromWit(wit, entry.file, ids[0]), sizes, kind: 'wii', disc: 0, ext };
+  }
+  const header = await readHeader(entry.file);
+  if (header.kind === 'wii' && ext === '.gcm') throw new Error('Для игр Wii используй ISO или WBFS.');
+  if (header.disc > 1) throw new Error('Поддерживаются первый и второй диски GameCube.');
+  return { ...entry, ...header, sizes: [(await fs.stat(entry.file)).size], ext };
+}
+
+async function verifyGameCube(file, length, signal) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const disc = await readAt(handle, 0x440);
+    const dolOffset = disc.readUInt32BE(0x420);
+    const fstOffset = disc.readUInt32BE(0x424);
+    const fstSize = disc.readUInt32BE(0x428);
+    if (dolOffset < 0x440 || dolOffset + 256 > length || fstOffset < 0x440 ||
+        fstSize < 12 || fstSize > 32 * 1024 * 1024 || fstOffset + fstSize > length) {
+      throw new Error('В образе обрезан загрузочный файл или повреждена таблица файлов.');
+    }
+    const dol = await readAt(handle, 256, dolOffset);
+    let hasCode = false;
+    for (let section = 0; section < 18; section++) {
+      const offset = dol.readUInt32BE(section * 4);
+      const size = dol.readUInt32BE(0x90 + section * 4);
+      if (!size) continue;
+      if (offset < 256 || dolOffset + offset + size > length) throw new Error('В образе отсутствует часть загрузочного файла.');
+      hasCode ||= section < 7;
+    }
+    if (!hasCode) throw new Error('В загрузочном файле GameCube нет исполняемого кода.');
+    const fst = await readAt(handle, fstSize, fstOffset);
+    const count = fst.readUInt32BE(8);
+    if (fst[0] !== 1 || fst.readUInt32BE(4) || count < 1 || count * 12 > fst.length) {
+      throw new Error('Корневая запись GameCube повреждена.');
+    }
+    const directories = [{ index: 0, end: count }];
+    const lastTerminator = fst.lastIndexOf(0);
+    for (let item = 1; item < count; item++) {
+      if (item % 256 === 0) check(signal);
+      const base = item * 12;
+      const kind = fst[base];
+      const name = count * 12 + (fst.readUInt32BE(base) & 0x00ffffff);
+      const offset = fst.readUInt32BE(base + 4);
+      const end = fst.readUInt32BE(base + 8);
+      if (name >= lastTerminator) throw new Error('В таблице GameCube повреждено имя файла.');
+      while (item >= directories.at(-1).end) directories.pop();
+      const parent = directories.at(-1);
+      if (kind === 1) {
+        if (offset !== parent.index || end <= item || end > parent.end) throw new Error('Повреждена структура папок GameCube.');
+        directories.push({ index: item, end });
+      } else if (kind || (end && offset + end > length)) {
+        throw new Error('Файл из таблицы GameCube выходит за пределы образа.');
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+
+  let bytes = 0;
+  for await (const chunk of createReadStream(file, { signal, highWaterMark: 4 * 1024 * 1024 })) bytes += chunk.length;
+  if (bytes !== length) throw new Error('Не удалось прочитать образ GameCube целиком.');
+}
+
+async function verify(image, wit, signal) {
+  check(signal);
+  if (image.kind === 'gc') {
+    await verifyGameCube(image.file, image.sizes[0], signal);
+    return 'GameCube · Структура диска в порядке. Файл прочитан целиком.';
+  }
+  const answer = await wit('VERIFY', '--psel', 'DATA', '--limit', '3', image.file);
+  if (!/^\+OK[^\r\n]*\bDATA\b/m.test(answer)) throw new Error('Целостность игрового раздела DATA не подтверждена.');
+  return 'Wii · Контрольные суммы игрового раздела совпали.';
+}
+
+async function diagnose(selection, wit, { progress = () => {}, signal } = {}) {
+  const { root, images } = await imageEntries(selection, signal);
+  if (!images.length) throw new Error('Здесь нет образов Wii или GameCube.');
+  const findings = [];
+  for (const [index, entry] of images.entries()) {
+    check(signal);
+    const file = path.relative(root, entry.file);
+    progress(index, images.length, `Проверяю ${file}`);
+    try {
+      const image = await describe(entry, wit);
+      if (image.skip) {
+        findings.push({ title: stem(file), file, status: 'skipped', text: image.skip, notes: [] });
+        continue;
+      }
+      const notes = [];
+      if ('EJK'.includes(image.id[3])) notes.push('Регион NTSC. На европейской Wii может потребоваться настройка видеорежима.');
+      if (/^(SOU|RZT|SP2)/.test(image.id)) notes.push('Для игры нужен Wii MotionPlus или Wii Remote Plus.');
+      if (image.sizes.some(size => size > FAT32_LIMIT)) notes.push('Образ превышает предел размера файла FAT32.');
+      findings.push({ title: image.title || image.id, file, status: 'ok', text: await verify(image, wit, signal), notes });
+    } catch (error) {
+      check(signal);
+      findings.push({ title: stem(file), file, status: 'error', text: error.message, notes: [] });
+    }
+  }
+  progress(images.length, images.length, 'Проверка завершена');
+  return findings;
+}
+
+module.exports = { FAT32_LIMIT, check, createWit, describe, diagnose, extension, imageEntries, partNumber, stem, verify };
