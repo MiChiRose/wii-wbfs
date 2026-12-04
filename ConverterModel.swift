@@ -54,6 +54,7 @@ final class ConverterModel: ObservableObject {
         case cancelled
         case done(BatchResult)
         case diagnosed(GameDoctorReport)
+        case localized(LocalizationRun)
         case error(String)
     }
 
@@ -77,6 +78,10 @@ final class ConverterModel: ObservableObject {
     @Published var spacePrompt: CardSpacePrompt?
     @Published var prepareConflict: PrepareConflict?
     @Published var shownVerification: GameDoctorReport?
+    @Published var applyRussianPatch = false {
+        didSet { clearMessage() }
+    }
+    @Published private(set) var russianArchive: URL?
     @Published private(set) var keyFile: URL?
     @Published private(set) var drives: [MountedDrive] = []
     @Published private(set) var driveScanInProgress = false
@@ -127,6 +132,7 @@ final class ConverterModel: ObservableObject {
         switch mode {
         case .prepare: parent
         case .tilesOnly, .doctor: source
+        case .localize: applyRussianPatch ? parent : source
         case .transfer, .sync: transferParent
         }
     }
@@ -137,7 +143,7 @@ final class ConverterModel: ObservableObject {
         case .tilesOnly: true
         case .transfer: createMissingTiles
         case .sync: syncTiles
-        case .doctor: false
+        case .doctor, .localize: false
         }
     }
 
@@ -146,6 +152,7 @@ final class ConverterModel: ObservableObject {
     var verificationReport: GameDoctorReport? {
         switch status {
         case let .diagnosed(report): report
+        case let .localized(result): result.report
         case let .done(result): result.verification
         default: nil
         }
@@ -174,8 +181,8 @@ final class ConverterModel: ObservableObject {
 
     func selectSource(startingAt location: URL? = nil) {
         guard !busy, let selected = pickFolder(
-            title: mode == .doctor ? "Выбери образ или папку с играми" : "Выбери папку с играми",
-            start: location ?? source, canCreate: false, canChooseFiles: mode == .doctor
+            title: mode.selectsImages ? "Выбери образ или папку с играми" : "Выбери папку с играми",
+            start: location ?? source, canCreate: false, canChooseFiles: mode.selectsImages
         ) else { return }
         setSource(selected)
     }
@@ -183,7 +190,7 @@ final class ConverterModel: ObservableObject {
     func selectParent(startingAt location: URL? = nil) {
         guard !busy, mode != .tilesOnly, mode != .doctor, let selected = pickFolder(
             title: mode.writesToCard ? "Открой корень SD-карты" : "Выбери, куда сохранить копию",
-            start: location ?? destination, canCreate: mode == .prepare
+            start: location ?? destination, canCreate: !mode.writesToCard
         ) else { return }
         setParent(selected)
     }
@@ -279,6 +286,8 @@ final class ConverterModel: ObservableObject {
             guard hasKeyFile else { return }
         }
         let savedKey = keyFile
+        let localizationParent = applyRussianPatch ? parent : nil
+        let localArchive = russianArchive
         let assets = tileAssets
 
         let id = UUID()
@@ -301,6 +310,10 @@ final class ConverterModel: ObservableObject {
                     try signal.check()
                     if mode == .doctor {
                         return .diagnosed(try batch.diagnose(source: source, progress: updateProgress))
+                    }
+                    if mode == .localize {
+                        return .localized(try batch.localize(source: source, parent: localizationParent,
+                                                             archive: localArchive, progress: updateProgress))
                     }
                     try Batch.validateFolders(source: source, parent: parent, mode: mode)
                     let key = mode.writesToCard
@@ -348,6 +361,22 @@ final class ConverterModel: ObservableObject {
         }
     }
 
+    func selectRussianArchive() {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Выбери архив перевода Zelda64rus"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        russianArchive = file
+        clearMessage()
+    }
+
+    func resetRussianArchive() {
+        russianArchive = nil
+        clearMessage()
+    }
+
     func cancel() {
         guard let cancellation, !cancellation.wasRequested else { return }
         status = .cancelling
@@ -366,7 +395,7 @@ final class ConverterModel: ObservableObject {
             output = source?.appendingPathComponent("wad/Wii Game Tiles", isDirectory: true)
         case .transfer, .sync:
             output = transferParent
-        case .doctor:
+        case .doctor, .localize:
             output = nil
         }
     }

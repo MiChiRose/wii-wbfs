@@ -247,7 +247,11 @@ struct ConverterView: View {
                             pageTitle
                             operationPicker
                             locations
-                            if model.mode != .doctor { tileOptions }
+                            if model.mode == .localize {
+                                localizationOptions
+                            } else if model.mode != .doctor {
+                                tileOptions
+                            }
                         }
                         .padding(.horizontal, 36)
                         .padding(.top, 42)
@@ -290,7 +294,7 @@ struct ConverterView: View {
             CardSpaceSheet(prompt: prompt, palette: palette) { model.continueOnCard(with: $0) }
         }
         .sheet(item: $model.shownVerification) { report in
-            GameDoctorSheet(report: report, palette: palette)
+            GameDoctorSheet(report: report, palette: palette, localization: model.mode == .localize)
         }
         .onReceive(volumeChanges) { _ in model.refreshDrives() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -376,7 +380,7 @@ struct ConverterView: View {
                                     if model.mode.writesToCard {
                                         Button("Переносить на этот накопитель") { model.setParent(drive.url) }
                                             .disabled(drive.readOnly || model.busy)
-                                    } else if model.mode == .prepare {
+                                    } else if model.mode == .prepare || (model.mode == .localize && model.applyRussianPatch) {
                                         Button("Выбрать место для копии…") { model.selectParent(startingAt: drive.url) }
                                             .disabled(drive.readOnly || model.busy)
                                     }
@@ -436,13 +440,21 @@ struct ConverterView: View {
     private var pageTitle: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 7) {
-                Text(model.mode == .doctor ? "Игровой доктор" : "Подготовка игр")
+                let title = switch model.mode {
+                case .doctor: "Игровой доктор"
+                case .localize: "Русификаторы"
+                default: "Подготовка игр"
+                }
+                Text(title)
                     .font(.system(size: 35, weight: .semibold))
                     .tracking(-1.1)
                     .accessibilityAddTraits(.isHeader)
-                Text(model.mode == .doctor
-                     ? "Проверка образов Wii и GameCube перед переносом."
-                     : "Конвертация образов и создание плиток для меню Wii.")
+                let subtitle = switch model.mode {
+                case .doctor: "Проверка образов Wii и GameCube перед переносом."
+                case .localize: "Проверка русского языка и установка перевода в отдельную копию."
+                default: "Конвертация образов и создание плиток для меню Wii."
+                }
+                Text(subtitle)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.muted)
             }
@@ -465,7 +477,7 @@ struct ConverterView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     modeRow([.prepare, .tilesOnly, .transfer])
-                    modeRow([.sync, .doctor])
+                    modeRow([.sync, .doctor, .localize])
                 }
             }
             .padding(4)
@@ -491,6 +503,7 @@ struct ConverterView: View {
                 case .transfer: "На SD-карту"
                 case .sync: "Обновить SD"
                 case .doctor: "Игровой доктор"
+                case .localize: "Русификаторы"
                 }
                 let selected = model.mode == mode
                 Button {
@@ -522,22 +535,23 @@ struct ConverterView: View {
         case .transfer: "Копирует готовые игры и WAD в корень выбранного накопителя."
         case .sync: "Принимает ISO и WBFS, добавляет новые игры и обновляет изменившиеся файлы на карте."
         case .doctor: "Можно проверить отдельный образ, готовую папку или всю SD-карту."
+        case .localize: "Поддерживается Skyward Sword для Wii в версиях PAL и NTSC-U."
         }
     }
 
     private var locations: some View {
         VStack(alignment: .leading, spacing: 9) {
-            sectionTitle(model.mode == .doctor ? "Что проверить" : "Папки")
+            sectionTitle(model.mode.selectsImages ? "Что проверить" : "Папки")
             VStack(spacing: 0) {
                 locationRow(
-                    icon: model.mode == .doctor ? "doc.text.magnifyingglass" : "folder",
+                    icon: model.mode.selectsImages ? "doc.text.magnifyingglass" : "folder",
                     label: sourceLabel,
-                    title: model.source?.lastPathComponent ?? (model.mode == .doctor ? "Образ или папка с играми" : "Папка с играми"),
+                    title: model.source?.lastPathComponent ?? (model.mode.selectsImages ? "Образ или папка с играми" : "Папка с играми"),
                     detail: model.source?.deletingLastPathComponent().path,
                     button: "Выбрать…", shortcut: true,
                     action: { model.selectSource() }
                 )
-                if model.mode != .tilesOnly && model.mode != .doctor {
+                if !model.mode.selectsImages && model.mode != .tilesOnly || model.mode == .localize && model.applyRussianPatch {
                     Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
                     locationRow(
                         icon: model.mode.writesToCard ? "sdcard" : "folder.badge.plus",
@@ -545,7 +559,7 @@ struct ConverterView: View {
                         title: currentOutput?.lastPathComponent ??
                             (model.mode.writesToCard ? "Выбери накопитель" : "Готовая копия"),
                         detail: model.destination?.path ??
-                            (model.mode == .prepare ? "По умолчанию рядом с исходной папкой" : nil),
+                            (model.mode == .prepare || model.mode == .localize ? "По умолчанию рядом с исходником" : nil),
                         button: "Выбрать…", shortcut: false,
                         action: { model.selectParent() }
                     )
@@ -565,7 +579,7 @@ struct ConverterView: View {
 
     private var sourceLabel: String {
         switch model.mode {
-        case .doctor: "Файл или папка"
+        case .doctor, .localize: "Файл или папка"
         case .prepare, .sync: "Исходная папка"
         case .tilesOnly, .transfer: "Готовая папка"
         }
@@ -616,6 +630,39 @@ struct ConverterView: View {
         case .transfer: $model.createMissingTiles
         default: $model.createTiles
         }
+    }
+
+    private var localizationOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Параметры перевода")
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Применить найденный перевод", isOn: $model.applyRussianPatch)
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Игры с русским текстом пропускаются. Если язык подтвердить нельзя, приложение сообщит об этом в отчёте.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.applyRussianPatch {
+                    Divider()
+                    HStack {
+                        Text(model.russianArchive?.lastPathComponent ?? "Архив Zelda64rus 1.1 скачивается при необходимости")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if model.russianArchive != nil {
+                            Button("Сбросить") { model.resetRussianArchive() }
+                        }
+                        Button("Выбрать архив…") { model.selectRussianArchive() }
+                    }
+                }
+                Link("Страница перевода Zelda64rus", destination: SkywardRussianPatch.page)
+                    .font(.system(size: 12))
+            }
+            .padding(14)
+            .background { RaisedSurface(palette: palette, radius: theme.corner) }
+        }
+        .disabled(model.busy)
     }
 
     private var tileOptions: some View {
@@ -708,11 +755,15 @@ struct ConverterView: View {
                 }
                 Spacer()
                 if let report = model.verificationReport {
-                    Button("Отчёт о проверке") { model.shownVerification = report }
+                    Button(model.mode == .localize ? "Отчёт о переводах" : "Отчёт о проверке") { model.shownVerification = report }
                         .controlSize(.large)
                 }
                 if case let .done(result) = model.status {
                     Button("Показать в Finder") { NSWorkspace.shared.open(result.folder) }
+                        .controlSize(.large)
+                }
+                if case let .localized(result) = model.status, let output = result.output {
+                    Button("Показать в Finder") { NSWorkspace.shared.open(output) }
                         .controlSize(.large)
                 }
                 if model.busy {
@@ -754,6 +805,7 @@ struct ConverterView: View {
         case .transfer: return "Скопировать на карту"
         case .sync: return "Обновить карту"
         case .doctor: return "Проверить"
+        case .localize: return model.applyRussianPatch ? "Проверить и применить" : "Проверить язык"
         }
     }
 
@@ -764,7 +816,8 @@ struct ConverterView: View {
                 ? "Готовые файлы подходят для FAT32. Исходники сохраняются."
                 : model.mode == .sync ? "Обновляются только файлы из выбранной папки. Остальные игры и apps сохраняются."
                     : model.mode == .doctor ? "Целостность образов проверяется на Mac. Запуск проверяется на Wii."
-                        : "Существующие файлы сохраняются."
+                        : model.mode == .localize ? "Сначала проверяется язык образа. Исходные файлы сохраняются."
+                            : "Существующие файлы сохраняются."
             statusLine("checkmark.shield", message, tint: palette.muted)
         case let .running(progress):
             HStack(spacing: 9) {
@@ -804,7 +857,7 @@ struct ConverterView: View {
                 case .tilesOnly: "Создано плиток: \(tiles)"
                 case .transfer: "Перенесено игр: \(copies) · Плиток: \(tiles)"
                 case .sync: "Преобразовано: \(result.converted) · Скопировано: \(copies) · Плиток: \(tiles)"
-                case .doctor: ""
+                case .doctor, .localize: ""
                 }
                 Text(summary)
                     .font(.system(size: 12))
@@ -825,6 +878,16 @@ struct ConverterView: View {
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                }
+            }
+        case let .localized(result):
+            let failed = result.report.failed > 0
+            VStack(alignment: .leading, spacing: 4) {
+                statusLine(failed ? "exclamationmark.triangle" : "checkmark.circle",
+                           "Проверка языка завершена · " + result.report.summary,
+                           tint: failed ? palette.warning : palette.success)
+                if result.report.findings.count == 1, let finding = result.report.findings.first {
+                    Text(finding.checks).font(.system(size: 12)).foregroundStyle(palette.muted)
                 }
             }
         case let .error(message):
@@ -889,12 +952,13 @@ private struct PrepareConflictSheet: View {
 private struct GameDoctorSheet: View {
     let report: GameDoctorReport
     let palette: Palette
+    let localization: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Отчёт о проверке")
+                Text(localization ? "Отчёт о переводах" : "Отчёт о проверке")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Text(report.summary)

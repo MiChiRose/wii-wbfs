@@ -76,7 +76,9 @@ enum BatchMode: String, CaseIterable, Sendable {
     case transfer
     case sync
     case doctor
+    case localize
 
+    var selectsImages: Bool { self == .doctor || self == .localize }
     var writesToCard: Bool { self == .transfer || self == .sync }
 }
 
@@ -203,7 +205,7 @@ struct Batch {
         self.cancellation = cancellation
     }
 
-    private let files = FileManager.default
+    let files = FileManager.default
 
     private enum Job {
         case convert(URL, id: String)
@@ -316,7 +318,7 @@ struct Batch {
         cardCapacity: Int64? = nil, verifyPrepared: Bool = false, prepareDestination: PrepareDestination? = nil,
         progress: (BatchProgress) -> Void
     ) throws -> BatchResult {
-        guard mode != .doctor else { throw BatchIssue("Для диагностики выбери файл или папку в «Игровом докторе».") }
+        guard !mode.selectsImages else { throw BatchIssue("Эта операция запускается отдельно от подготовки игр.") }
         let source = source.resolvingSymlinksInPath().standardizedFileURL
         let parent = parent.resolvingSymlinksInPath().standardizedFileURL
         try cancellation.check()
@@ -1135,7 +1137,7 @@ struct Batch {
         return bytes
     }
 
-    func diagnose(source selection: URL, progress: (BatchProgress) -> Void) throws -> GameDoctorReport {
+    func imageCandidates(_ selection: URL) throws -> (URL, [URL], [String: [URL]]) {
         let source = selection.resolvingSymlinksInPath().standardizedFileURL
         var directory: ObjCBool = false
         guard files.fileExists(atPath: source.path, isDirectory: &directory),
@@ -1168,7 +1170,11 @@ struct Batch {
                 (partNumber($0) != nil && !bases.contains(groupKey($0)))
         }
         guard !images.isEmpty else { throw BatchIssue("В выбранной папке нет образов игр Wii или GameCube.") }
+        return (root, images, split)
+    }
 
+    func diagnose(source selection: URL, progress: (BatchProgress) -> Void) throws -> GameDoctorReport {
+        let (root, images, split) = try imageCandidates(selection)
         var findings: [GameDoctorFinding] = []
         for (index, image) in images.enumerated() {
             try cancellation.check()
@@ -1254,7 +1260,7 @@ struct Batch {
         return notes
     }
 
-    private func checkWBFSParts(_ image: URL, siblings: [URL]) throws {
+    func checkWBFSParts(_ image: URL, siblings: [URL]) throws {
         let allParts = [image] + siblings
         var numbers = Set<Int>()
         for part in siblings {
@@ -1278,7 +1284,7 @@ struct Batch {
         }
     }
 
-    private func verifyWiiData(_ image: URL) throws {
+    func verifyWiiData(_ image: URL) throws {
         let result: String
         do {
             result = try invoke(["VERIFY", "--psel", "DATA", "--limit", "3", image.path])
@@ -1400,17 +1406,17 @@ struct Batch {
         return found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    private func relativePath(of file: URL, in root: URL) -> [String] {
+    func relativePath(of file: URL, in root: URL) -> [String] {
         let base = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         let path = file.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         return Array(path.dropFirst(base.count))
     }
 
-    private func groupKey(_ file: URL) -> String {
+    func groupKey(_ file: URL) -> String {
         file.deletingLastPathComponent().path + "/" + file.deletingPathExtension().lastPathComponent.lowercased()
     }
 
-    private func partNumber(_ file: URL) -> Int? {
+    func partNumber(_ file: URL) -> Int? {
         let ext = file.pathExtension.lowercased()
         guard ext.hasPrefix("wbf"), let part = Int(ext.dropFirst(3)), part > 0 else { return nil }
         return part
@@ -1544,7 +1550,7 @@ struct Batch {
         return try Data(contentsOf: file)
     }
 
-    private func imageID(_ input: URL) throws -> String {
+    func imageID(_ input: URL) throws -> String {
         let response = try invoke(["ID6", input.path])
         let ids = response.split(whereSeparator: \.isWhitespace).map(String.init).filter(Self.isGameID)
         guard ids.count == 1, let id = ids.first else {
@@ -1553,9 +1559,9 @@ struct Batch {
         return id
     }
 
-    private func invoke(_ arguments: [String]) throws -> String {
+    func invoke(_ arguments: [String], executable: URL? = nil) throws -> String {
         let command = Process()
-        command.executableURL = tool
+        command.executableURL = executable ?? tool
         command.arguments = arguments
         command.environment = [
             "HOME": FileManager.default.temporaryDirectory.path,
@@ -1577,7 +1583,7 @@ struct Batch {
                 throw BatchIssue("На диске назначения закончилось место. Выбери другой диск или освободи место.")
             }
             let detail = message.split(whereSeparator: \.isNewline).suffix(5).joined(separator: "\n")
-            throw BatchIssue(detail.isEmpty ? "Wiimms ISO Tools завершился с кодом \(command.terminationStatus)." : detail)
+            throw BatchIssue(detail.isEmpty ? "\(executable?.lastPathComponent ?? "Wiimms ISO Tools") завершился с кодом \(command.terminationStatus)." : detail)
         }
         return message
     }
