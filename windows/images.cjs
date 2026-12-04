@@ -30,7 +30,8 @@ function createWit(executable, signal) {
     try {
       const { stdout, stderr } = await exec(executable, args.map(argument), {
         signal, shell: false, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8', TERM: 'dumb' }
+        env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8', TERM: 'dumb',
+          ...(process.platform === 'win32' ? { CYGWIN: 'noglob' } : {}) }
       });
       return [stdout, stderr].filter(Boolean).join('\n');
     } catch (error) {

@@ -127,3 +127,25 @@ test('packaged WIT converts a synthetic Wii ISO into WBFS in a Unicode path', {
   const wbfs = path.join(prepared.root, 'wbfs', 'Fixture Wii [WIIT01]', 'WIIT01.wbfs');
   assert.match(await wit('ID6', wbfs), /WIIT01/);
 });
+
+test('packaged WIT sees standalone Windows ISO filenames', {
+  skip: process.platform !== 'win32' || !process.env.WII_WBFS_TEST_WIT
+}, async t => {
+  const wit = createWit(process.env.WII_WBFS_TEST_WIT);
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'wit-'));
+  t.after(() => fs.rm(folder, { force: true, recursive: true }));
+  const bytes = Buffer.alloc(512 * 1024);
+  bytes.write('WITI01');
+  bytes.writeUInt32BE(0x5d1c9ea3, 0x18);
+  const result = [];
+  for (const name of ['single.iso', 'with spaces.iso', 'образы.iso']) {
+    const iso = path.join(folder, name);
+    const out = iso + '.wbfs';
+    await fs.writeFile(iso, bytes);
+    for (const args of [['ID6', iso], ['COPY', '--wbfs', iso, out]]) {
+      try { result.push([name, args[0], (await wit(...args)).trim(), true]); }
+      catch (error) { result.push([name, args[0], error.message, false]); }
+    }
+  }
+  assert.ok(result.every(([, , , ok]) => ok), JSON.stringify(result, null, 2));
+});
