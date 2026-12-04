@@ -1,0 +1,152 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { createWit } = require('./images.cjs');
+const { runLibrary } = require('./library.cjs');
+const { allocateID } = require('./tiles.cjs');
+
+const unusedWit = () => assert.fail('GameCube does not require WIT.');
+const image = (id, title, disc = 0) => {
+  const bytes = Buffer.alloc(0x600);
+  bytes.write(id);
+  bytes[6] = disc;
+  bytes.writeUInt32BE(0xc2339f3d, 0x1c);
+  bytes.write(title, 0x20);
+  bytes.writeUInt32BE(0x440, 0x420);
+  bytes.writeUInt32BE(0x550, 0x424);
+  bytes.writeUInt32BE(12, 0x428);
+  bytes.writeUInt32BE(256, 0x440);
+  bytes.writeUInt32BE(4, 0x4d0);
+  bytes.writeUInt32BE(0x01000000, 0x550);
+  bytes.writeUInt32BE(1, 0x558);
+  return bytes;
+};
+
+async function folders(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'Wii WBFS тест '));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  const [source, destination, card] = ['Исходники', 'Результат', 'SD card'].map(name => path.join(root, name));
+  for (const folder of [source, destination, card]) await fs.mkdir(folder);
+  await fs.writeFile(path.join(source, 'test.gcm'), image('TEST01', 'Fixture Game'));
+  return { source, destination, card };
+}
+
+test('prepare, duplicate folder, merge and doctor preserve the sources', async t => {
+  const { source, destination } = await folders(t);
+  const task = { mode: 'prepare', source, destination, verifyImages: true };
+  const context = { wit: unusedWit };
+  const prepared = await runLibrary(task, context);
+  assert.equal(prepared.written, 1);
+  const disc = path.join(prepared.root, 'games', 'Fixture Game [TEST01]', 'game.iso');
+  assert.deepEqual(await fs.readFile(disc), await fs.readFile(path.join(source, 'test.gcm')));
+  const conflict = await runLibrary(task, context);
+  assert.equal(conflict.status, 'conflict');
+  assert.match(conflict.next, / WBFS 2$/);
+  await fs.writeFile(path.join(source, 'second.iso'), image('TEST01', 'Fixture Game', 1));
+  const merged = await runLibrary({ ...task, choice: 'merge' }, context);
+  assert.equal(merged.preserved, 1);
+  assert.equal(merged.written, 1);
+  assert.equal((await fs.readFile(path.join(path.dirname(disc), 'disc2.iso')))[6], 1);
+  assert.match((await runLibrary({ ...task, choice: 'new' }, context)).root, / WBFS 2$/);
+  await fs.writeFile(path.join(source, 'broken.iso'), image('TEST02', 'Broken Game').subarray(0, 96));
+  const report = await runLibrary({ mode: 'doctor', source }, context);
+  assert.equal(report.findings.filter(finding => finding.status === 'ok').length, 2);
+  assert.equal(report.findings.find(finding => finding.file === 'broken.iso').status, 'error');
+});
+
+test('capacity choice, WAD-only, transfer and sync preserve unrelated folders', async t => {
+  const { source, destination, card } = await folders(t);
+  const marker = path.join(card, 'apps', 'user.txt');
+  await fs.mkdir(path.dirname(marker));
+  await fs.writeFile(marker, 'keep me');
+  const context = { wit: unusedWit };
+  const prepared = await runLibrary({ mode: 'prepare', source, destination, verifyImages: true }, context);
+  const task = { mode: 'transfer', source: prepared.root, destination: card };
+  assert.equal((await runLibrary(task, { ...context, availableBytes: 120 })).status, 'capacity');
+  const tilesTask = { mode: 'tiles', source: prepared.root };
+  assert.equal((await runLibrary(tilesTask, context)).status, 'key');
+  const tileContext = { ...context, makeTileBuilder: async () => ({
+    make: async (game, title) => Buffer.from(game.id + ': ' + title),
+    save: async () => {}
+  }) };
+  const tiles = await runLibrary(tilesTask, tileContext);
+  assert.equal(tiles.written, 0);
+  assert.equal(tiles.tiles, 1);
+  const transfer = await runLibrary({ ...task, selected: ['gc:TEST01'] }, context);
+  assert.equal(transfer.written, 1);
+  assert.equal(transfer.tiles, 1);
+  const tile = path.join(card, 'wad', 'Wii Game Tiles', 'Fixture Game [TEST01].wad');
+  assert.equal(await fs.readFile(tile, 'utf8'), 'TEST01: Fixture Game');
+  const iso = path.join(source, 'test.gcm');
+  const changed = await fs.readFile(iso);
+  changed[0x5ff] = 1;
+  await fs.writeFile(iso, changed);
+  const sync = await runLibrary({ mode: 'sync', source, destination: card }, context);
+  assert.equal(sync.written, 1);
+  assert.deepEqual(await fs.readFile(path.join(card, 'games', 'Fixture Game [TEST01]', 'game.iso')), changed);
+  assert.equal(await fs.readFile(marker, 'utf8'), 'keep me');
+  assert.equal((await runLibrary({ mode: 'sync', source, destination: card }, context)).preserved, 1);
+});
+
+test('cancellation removes staging before publishing and keeps sources', async t => {
+  const { source, destination } = await folders(t);
+  const controller = new AbortController();
+  await assert.rejects(runLibrary({ mode: 'prepare', source, destination, verifyImages: true }, {
+    wit: unusedWit, signal: controller.signal,
+    progress(_, __, label) { if (label === 'Fixture Game') controller.abort(); }
+  }), { name: 'AbortError' });
+  assert.deepEqual(await fs.readdir(destination), []);
+  assert.equal((await fs.stat(path.join(source, 'test.gcm'))).size, 0x600);
+});
+
+test('channel IDs stay stable and avoid previously allocated IDs', () => {
+  const ids = new Map();
+  const first = allocateID(ids, 'TEST01');
+  assert.match(first, /^9[A-Z0-9]{3}$/);
+  assert.equal(first, allocateID(ids, 'TEST01'));
+  const otherIDs = new Map([['TEST02', first]]);
+  assert.notEqual(first, allocateID(otherIDs, 'TEST01'));
+});
+
+test('packaged WIT converts a synthetic Wii ISO into WBFS in a Unicode path', {
+  skip: !process.env.WII_WBFS_TEST_WIT
+}, async t => {
+  const { source, destination } = await folders(t);
+  const wit = createWit(process.env.WII_WBFS_TEST_WIT);
+  const bytes = Buffer.alloc(512 * 1024);
+  bytes.write('WIIT01');
+  bytes.writeUInt32BE(0x5d1c9ea3, 0x18);
+  bytes.write('Fixture Wii', 0x20);
+  await fs.writeFile(path.join(source, 'Образ Wii.iso'), bytes);
+  const prepared = await runLibrary({ mode: 'prepare', source, destination }, { wit });
+  assert.equal(prepared.written, 2);
+  const wbfs = path.join(prepared.root, 'wbfs', 'Fixture Wii [WIIT01]', 'WIIT01.wbfs');
+  assert.match(await wit('ID6', wbfs), /WIIT01/);
+});
+
+test('packaged WIT sees standalone Windows ISO filenames', {
+  skip: process.platform !== 'win32' || !process.env.WII_WBFS_TEST_WIT
+}, async t => {
+  const wit = createWit(process.env.WII_WBFS_TEST_WIT);
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'wit-'));
+  t.after(() => fs.rm(folder, { force: true, recursive: true }));
+  const bytes = Buffer.alloc(512 * 1024);
+  bytes.write('WITI01');
+  bytes.writeUInt32BE(0x5d1c9ea3, 0x18);
+  const result = [];
+  for (const name of ['single.iso', 'with spaces [test] ~.iso', 'образы.iso']) {
+    const iso = path.join(folder, name);
+    const out = path.join(folder, 'target.wbfs');
+    await fs.writeFile(iso, bytes);
+    for (const args of [['ID6', iso], ['COPY', '--wbfs', '--esc=', iso, out]]) {
+      try { result.push([name, args[0], (await wit(...args)).trim(), true]); }
+      catch (error) { result.push([name, args[0], error.message, false]); }
+    }
+    await fs.rm(out, { force: true });
+  }
+  assert.ok(result.every(([, , , ok]) => ok), JSON.stringify(result, null, 2));
+});

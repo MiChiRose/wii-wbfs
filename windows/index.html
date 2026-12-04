@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wii WBFS</title>
+  <link rel="stylesheet" href="ui.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body data-theme="wii">
+  <aside class="sidebar">
+    <div class="identity"><img id="brand-art" src="media/wii.png" alt=""><span>Wii WBFS</span></div>
+    <p>Игры Wii и GameCube</p>
+    <div class="sidebar-bottom">
+      <label for="theme">Оформление</label>
+      <select id="theme">
+        <option value="green">Зелёная</option><option value="wii">Nintendo Wii</option>
+        <option value="gameCube">GameCube</option><option value="wiiU">Wii U</option>
+      </select>
+      <button id="help" class="quiet">Показать обучение</button>
+    </div>
+  </aside>
+  <main>
+    <div class="scroll">
+      <div class="content">
+        <header><div><h1 id="heading">Подготовка игр</h1><p id="description">Собери папку с играми для Wii и GameCube.</p></div><img id="hero-art" src="media/wii.png" alt=""></header>
+        <nav aria-label="Режим">
+          <button data-mode="prepare">Подготовить игры</button>
+          <button data-mode="tiles">Только плитки</button>
+          <button data-mode="transfer">На SD-карту</button>
+          <button data-mode="sync">Обновить SD</button>
+          <button data-mode="doctor">Игровой доктор</button>
+        </nav>
+
+        <section aria-labelledby="location-title">
+          <h2 id="location-title">Папки</h2>
+          <div class="card">
+            <div class="location">
+              <div><p class="label" id="source-label">Исходная папка</p><strong id="source-path">Папка с играми</strong></div>
+              <div class="buttons"><button id="source">Выбрать…</button><button id="source-file" hidden>Файл…</button></div>
+            </div>
+            <div class="location" id="destination-row">
+              <div><p class="label" id="destination-label">Куда сохранить</p><strong id="destination-path">Рядом с исходной папкой</strong></div>
+              <button id="destination">Выбрать…</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="options">
+          <h2>Параметры</h2>
+          <div class="card">
+            <label class="option" id="verify-row"><input type="checkbox" id="verify" checked> <span><strong>Проверить игры</strong><small>Проверка образов перед сохранением новой папки.</small></span></label>
+            <label class="option" id="tiles-row"><input type="checkbox" id="tiles"> <span><strong>Создать недостающие плитки</strong><small>Для запуска игр из главного меню Wii.</small></span></label>
+            <div class="location" id="key-row" hidden>
+              <div><p class="label">Ключ BootMii для плиток</p><strong id="key-path">Приложение ищет его и на карте</strong></div>
+              <button id="key">Выбрать keys.bin…</button>
+            </div>
+          </div>
+        </section>
+        <section id="findings-section" hidden><h2>Отчёт о проверке</h2><ul id="findings" class="card"></ul></section>
+      </div>
+    </div>
+
+    <footer>
+      <div class="footer-status" role="status" aria-live="polite" id="status">Выбери папку с образами игр.</div>
+      <progress id="progress" hidden></progress>
+      <div class="actions">
+        <button id="show-result" hidden>Открыть папку результата</button>
+        <button id="cancel" hidden>Отменить</button>
+        <button id="run" class="primary" disabled>Преобразовать</button>
+      </div>
+    </footer>
+  </main>
+
+  <dialog id="prompt" aria-labelledby="dialog-title">
+    <h2 id="dialog-title"></h2><p id="dialog-text"></p><div id="dialog-content"></div>
+    <div class="dialog-actions" id="dialog-actions"></div>
+  </dialog>
+</body>
+</html>
