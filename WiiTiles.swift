@@ -2,6 +2,16 @@ import CryptoKit
 import Foundation
 import JavaScriptCore
 
+enum WiiTileStorage: String, CaseIterable, Sendable {
+    case sd
+    case usb
+
+    var title: String { self == .sd ? "SD-карта" : "USB-флешка" }
+    var folderName: String { self == .sd ? "Wii Game Tiles" : "Wii Game Tiles USB" }
+    var path: [String] { ["wad", folderName] }
+    var forwarderName: String { self == .sd ? "USBLoaderGXForwarderSD.dol" : "USBLoaderGXForwarder.dol" }
+}
+
 struct WiiTile {
     let id: String
     let title: String
@@ -28,10 +38,11 @@ final class WiiTileBuilder: WiiTileBuilding {
     private let forwarder: String
     private let key: String
     private let genericBanner: String
+    private let storage: WiiTileStorage
     private var channelIDs: [String: String]
     private let preferences: UserDefaults
 
-    init(keyFile: URL, assets: URL, preferences: UserDefaults = .standard) throws {
+    init(keyFile: URL, assets: URL, storage: WiiTileStorage = .sd, preferences: UserDefaults = .standard) throws {
         let commonKey = try Self.readSharedKey(keyFile)
         guard let context = JSContext() else {
             throw BatchIssue("Не удалось запустить генератор плиток.")
@@ -54,9 +65,10 @@ final class WiiTileBuilder: WiiTileBuilding {
         self.context = context
         self.makeTile = makeTile
         self.checkBanner = checkBanner
+        self.storage = storage
         key = commonKey.base64EncodedString()
         base = try Data(contentsOf: assets.appendingPathComponent("universal-base.wxd")).base64EncodedString()
-        forwarder = try Data(contentsOf: assets.appendingPathComponent("USBLoaderGXForwarderSD.dol")).base64EncodedString()
+        forwarder = try Data(contentsOf: assets.appendingPathComponent(storage.forwarderName)).base64EncodedString()
         let bannerWad = try Data(contentsOf: assets.appendingPathComponent("loader-banner.wad"))
         guard let prepareBanner = context.objectForKeyedSubscript("prepareWiiBanner"), !prepareBanner.isUndefined else {
             throw BatchIssue("Генератор стандартного баннера не загрузился.")
@@ -79,7 +91,7 @@ final class WiiTileBuilder: WiiTileBuilding {
         let id = try channelID(for: tile.id)
 
         let encoded = try Self.run(makeTile, in: context,
-                                   arguments: [tile.id, id, tile.title, banner ?? genericBanner, base, forwarder, key])
+                                   arguments: [tile.id, id, tile.title, banner ?? genericBanner, base, forwarder, key, storage.rawValue])
         guard let wad = Data(base64Encoded: encoded) else {
             throw BatchIssue("Не удалось получить готовый WAD.")
         }
@@ -111,13 +123,17 @@ final class WiiTileBuilder: WiiTileBuilding {
     }
 
     static func locateKey(
-        on card: URL?, in source: URL?, saved: URL?,
+        on card: URL?, in source: URL?, saved: URL?, mountedVolumes: [URL] = [],
         validating: (URL) -> Bool = { (try? WiiTileBuilder.readSharedKey($0)) != nil }
     ) -> URL? {
-        let candidates = [card, source].compactMap { $0 }.flatMap { folder in
-            [folder.appendingPathComponent("keys.bin"), folder.appendingPathComponent("bootmii/keys.bin")]
-        } + [saved].compactMap { $0 }
-        return candidates.first(where: validating)
+        func keys(in folders: [URL]) -> [URL] {
+            folders.flatMap { folder in
+                [folder.appendingPathComponent("keys.bin"), folder.appendingPathComponent("bootmii/keys.bin")]
+            }
+        }
+        let candidates = keys(in: [card, source].compactMap { $0 }) + [saved].compactMap { $0 } + keys(in: mountedVolumes)
+        var checked = Set<String>()
+        return candidates.first { checked.insert($0.standardizedFileURL.path).inserted && validating($0) }
     }
 
     static func readSharedKey(_ file: URL) throws -> Data {

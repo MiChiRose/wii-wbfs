@@ -46,7 +46,10 @@ Object.defineProperty(globalThis, "crypto", {
 });
 
 async function buildTile(gameId: string, channelId: string, title: string, encodedBanner: string,
-                         base: string, forwarder: string, key: string): Promise<string> {
+                         base: string, forwarder: string, key: string, storage: string): Promise<string> {
+  if (storage !== "sd" && storage !== "usb") {
+    throw new Error("Выбери SD-карту или USB-флешку для запуска плитки.");
+  }
   const openingBnr = decode(encodedBanner);
   if (!validateOpeningBnr(openingBnr).valid) {
     throw new Error("Баннер не прошёл проверку формата.");
@@ -55,7 +58,8 @@ async function buildTile(gameId: string, channelId: string, title: string, encod
     gameId, channelId, discTitle: title, channelTitle: title, openingBnr,
     modernBaseWad: decode(base), gxSdForwarderDol: decode(forwarder), commonKey: decode(key)
   });
-  if (!Object.values(result.checks).every(Boolean)) {
+  if (!Object.values(result.checks).every(Boolean) || !result.forwarder.dolValid ||
+      result.forwarder.appPathMarkerCount === 0 || result.forwarder.sdModeMarkerCount !== (storage === "sd" ? 1 : 0)) {
     throw new Error("WAD не прошёл проверку содержимого.");
   }
   return encode(result.wad);
@@ -73,8 +77,8 @@ Object.assign(globalThis, {
       })
       .catch((error: unknown) => tileFinished("", error instanceof Error ? error.message : "Ошибка чтения стандартного баннера."));
   },
-  makeWiiTile(gameId: string, channelId: string, title: string, banner: string, base: string, forwarder: string, key: string): void {
-    void buildTile(gameId, channelId, title, banner, base, forwarder, key)
+  makeWiiTile(gameId: string, channelId: string, title: string, banner: string, base: string, forwarder: string, key: string, storage: string): void {
+    void buildTile(gameId, channelId, title, banner, base, forwarder, key, storage)
       .then((wad) => tileFinished(wad, ""))
       .catch((error: unknown) => tileFinished("", error instanceof Error ? error.message : "Ошибка сборки WAD."));
   },

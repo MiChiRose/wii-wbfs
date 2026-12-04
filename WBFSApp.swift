@@ -531,7 +531,7 @@ struct ConverterView: View {
     private var modeDescription: String {
         switch model.mode {
         case .prepare: "Преобразует образы и собирает отдельную папку."
-        case .tilesOnly: "Добавляет WAD в wad/Wii Game Tiles внутри готовой папки. Образы остаются на месте."
+        case .tilesOnly: "Добавляет WAD в wad/\(model.tileStorage.folderName) внутри готовой папки. Образы остаются на месте."
         case .transfer: "Копирует готовые игры и WAD в корень выбранного накопителя."
         case .sync: "Принимает ISO и WBFS, добавляет новые игры и обновляет изменившиеся файлы на карте."
         case .doctor: "Можно проверить отдельный образ, готовую папку или всю SD-карту."
@@ -555,7 +555,7 @@ struct ConverterView: View {
                     Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
                     locationRow(
                         icon: model.mode.writesToCard ? "sdcard" : "folder.badge.plus",
-                        label: model.mode.writesToCard ? "Корень SD-карты" : "Куда сохранить",
+                        label: model.mode.writesToCard ? "Корень накопителя" : "Куда сохранить",
                         title: currentOutput?.lastPathComponent ??
                             (model.mode.writesToCard ? "Выбери накопитель" : "Готовая копия"),
                         detail: model.destination?.path ??
@@ -691,7 +691,8 @@ struct ConverterView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(tileOptionTitle).font(.system(size: 14, weight: .semibold))
                             Text(model.mode.writesToCard
-                                 ? "Готовые WAD переносятся с играми."
+                                 ? (model.needsTileBuilder ? "Готовые плитки выбранного типа переносятся с играми."
+                                        : "Готовые плитки переносятся с играми.")
                                  : "Отдельный ярлык для каждой игры.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.muted)
@@ -709,15 +710,22 @@ struct ConverterView: View {
                     if model.mode != .tilesOnly {
                         Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
                     }
-                    HStack {
-                        Text(model.hasKeyFile ? "Ключ BootMii найден" : model.mode.writesToCard
-                             ? "Если ключ есть на карте, приложение использует его."
-                             : "Выбери keys.bin из копии BootMii")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 12)
-                        Button(model.hasKeyFile ? "Заменить…" : "Выбрать keys.bin…") { model.selectKey() }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Picker("Откуда плитки запускают игры", selection: $model.tileStorage) {
+                            ForEach(WiiTileStorage.allCases, id: \.self) { storage in
+                                Text(storage.title).tag(storage)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        HStack {
+                            let hasKey = model.hasKeyFile
+                            Text(hasKey ? "Ключ BootMii найден" : "Подключи SD-карту с keys.bin или выбери файл на Mac.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 12)
+                            Button(hasKey ? "Выбрать другой…" : "Выбрать keys.bin…") { model.selectKey() }
+                        }
                     }
                     .padding(.leading, model.mode == .tilesOnly ? 14 : 59)
                     .padding(.trailing, 14)
