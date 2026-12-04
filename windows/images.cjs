@@ -28,8 +28,21 @@ function createWit(executable, signal) {
   return async (...args) => {
     check(signal);
     try {
-      const { stdout, stderr } = await exec(executable, args.map(argument), {
-        signal, shell: false, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
+      const parameters = args.map(argument);
+      let cwd;
+      const output = args.at(-1);
+      if (process.platform === 'win32' && path.isAbsolute(output ?? '')) {
+        // WIT rewrites some characters on destination paths. Keep the user's folders out of that rewrite.
+        if (args[0] === 'COPY') {
+          cwd = path.dirname(output);
+          parameters[parameters.length - 1] = './' + path.basename(output);
+        } else if (args[0] === 'EXTRACT') {
+          cwd = output;
+          parameters[parameters.length - 1] = './';
+        }
+      }
+      const { stdout, stderr } = await exec(executable, parameters, {
+        cwd, signal, shell: false, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
         env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8', TERM: 'dumb',
           ...(process.platform === 'win32' ? { CYGWIN: 'noglob' } : {}) }
       });

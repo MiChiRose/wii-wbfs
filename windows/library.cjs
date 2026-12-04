@@ -156,14 +156,23 @@ async function materialize(job, staging, wit, signal) {
   await fs.mkdir(path.dirname(out), { recursive: true });
   if (job.image.kind === 'wii' && (job.image.ext === '.iso' ||
       job.image.sizes.some(size => size > FAT32_LIMIT))) {
-    await wit('COPY', '--wbfs', '--esc=', '--split-size', '4000M', job.image.file, out);
-    const { images } = await imageEntries(out, signal);
-    if (!images.length) throw new Error('Конвертер не создал файл WBFS.');
-    const copied = await describe(images[0], wit);
-    if (copied.id !== job.image.id || copied.sizes.some(size => size > FAT32_LIMIT)) {
-      throw new Error('Результат конвертации имеет другой код игры или часть превышает предел FAT32.');
+    const folder = await fs.mkdtemp(path.join(path.dirname(out), '.convert-'));
+    try {
+      const working = path.join(folder, `${job.image.id}.wbfs`);
+      await wit('COPY', '--wbfs', '--esc=', '--split-size', '4000M', job.image.file, working);
+      const { images } = await imageEntries(working, signal);
+      if (!images.length) throw new Error('Конвертер не создал файл WBFS.');
+      const copied = await describe(images[0], wit);
+      if (copied.id !== job.image.id || copied.sizes.some(size => size > FAT32_LIMIT)) {
+        throw new Error('Результат конвертации имеет другой код игры или часть превышает предел FAT32.');
+      }
+      const parts = copied.parts.map((_, index) => path.join(path.dirname(out), `${stem(out)}.wbf${index + 1}`));
+      await fs.rename(working, out);
+      for (const [index, part] of copied.parts.entries()) await fs.rename(part, parts[index]);
+      return { ...copied, file: out, parts };
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
     }
-    return copied;
   }
   if (job.image.sizes.some(size => size > FAT32_LIMIT)) {
     throw new Error('Образ GameCube превышает предел FAT32.');
