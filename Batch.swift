@@ -526,6 +526,18 @@ struct Batch {
                     return selectedGames.contains(id)
                 }
             }
+            let cubeDiscs = Dictionary(grouping: work.filter { $0.folder.first == "games" }, by: \.folder)
+            var scheduled = Set<[String]>()
+            work = work.compactMap { item in
+                guard let discs = cubeDiscs[item.folder], discs.count > 1 else { return item }
+                guard scheduled.insert(item.folder).inserted else { return nil }
+                let filesByName = discs.flatMap { disc -> [(URL, String)] in
+                    guard case let .copyGame(files, names) = disc.job else { return [] }
+                    return Array(zip(files, names))
+                }.sorted { $0.1 == "game.iso" && $1.1 != "game.iso" }
+                return Work(label: item.folder[1], folder: item.folder,
+                            job: .copyGame(filesByName.map(\.0), names: filesByName.map(\.1)))
+            }
         }
         let missingTiles = missing.filter { selectedGames?.contains($0.id) ?? true }
         let builder = if sync || mergeTarget != nil, !missingTiles.isEmpty, let syncTileBuilder { try syncTileBuilder() } else { tileBuilder }
@@ -534,9 +546,9 @@ struct Batch {
         var retainStaging = false
         defer { if !retainStaging { try? files.removeItem(at: staging) } }
         var bytes: Int64 = 0
+        var writtenBytes: Int64 = 0
         let total = work.count + (builder == nil ? 0 : missingTiles.count)
         var syncIndex = oldIndex
-        var obsoleteParts: [[String]] = []
         var syncConverted = 0
         var syncWii = 0
         var syncCube = 0
@@ -545,8 +557,12 @@ struct Batch {
         for (index, item) in work.enumerated() {
             try cancellation.check()
             progress(BatchProgress(total: total, completed: index, activity: item.label))
-            let folder = item.folder.reduce(staging) { $0.appendingPathComponent($1, isDirectory: true) }
+            let transaction = sync ? staging.appendingPathComponent(".game-\(index)", isDirectory: true) : staging
+            defer { if sync && !retainStaging { try? files.removeItem(at: transaction) } }
+            let folder = item.folder.reduce(transaction) { $0.appendingPathComponent($1, isDirectory: true) }
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let indexBeforeGame = syncIndex
+            var obsoleteParts: [[String]] = []
             do {
                 switch item.job {
                 case let .convert(inputFile, id):
@@ -594,7 +610,9 @@ struct Batch {
                             let target = try checkedDestination(item.folder + [name], in: parent)
                             if try equalFiles(source, target) { continue }
                         }
-                        try files.copyItem(at: source, to: folder.appendingPathComponent(name))
+                        let target = folder.appendingPathComponent(name)
+                        if sync { try copyCardFile(source, to: target, size: length) }
+                        else { try files.copyItem(at: source, to: target) }
                         bytes += length
                         copied = true
                     }
@@ -609,8 +627,24 @@ struct Batch {
                     try files.copyItem(at: file, to: folder.appendingPathComponent(file.lastPathComponent))
                     bytes += try size(file)
                 }
+                if sync {
+                    progress(BatchProgress(total: total, completed: index, activity: "Сохраняю \(item.label) на накопителе"))
+                    var additional: [ReadyFile] = []
+                    if indexBeforeGame != syncIndex {
+                        let file = transaction.appendingPathComponent(Self.syncPath[0])
+                        let encoder = JSONEncoder()
+                        encoder.outputFormatting = .sortedKeys
+                        try encoder.encode(syncIndex).write(to: file, options: .atomic)
+                        additional.append(ReadyFile(url: file, path: Self.syncPath))
+                    }
+                    writtenBytes += try publishPrepared(from: transaction, to: parent, updating: true,
+                                                        additional: additional, removals: obsoleteParts,
+                                                        gameFolder: item.folder,
+                                                        retainStaging: { retainStaging = true })
+                }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                try cancellation.check()
                 throw BatchIssue("«\(item.label)»\n\(BatchIssue.explain(error))")
             }
         }
@@ -643,17 +677,8 @@ struct Batch {
         progress(BatchProgress(total: total, completed: total, activity: sync ? "Обновляю карту" : "Сохраняю готовую папку"))
         try cancellation.check()
         if sync {
-            var additional: [ReadyFile] = []
-            if oldIndex != syncIndex {
-                let file = staging.appendingPathComponent(Self.syncPath[0])
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = .sortedKeys
-                try encoder.encode(syncIndex).write(to: file, options: .atomic)
-                additional.append(ReadyFile(url: file, path: Self.syncPath))
-            }
-            let writtenBytes = try publishPrepared(from: staging, to: parent, updating: true,
-                                                   additional: additional, removals: obsoleteParts,
-                                                   retainStaging: { retainStaging = true })
+            writtenBytes += try publishPrepared(from: staging, to: parent,
+                                                retainStaging: { retainStaging = true })
             builder?.saveChannelIDs()
             let report = WiiTileReport(installedFiles: syncTiles + (tileReport?.installedFiles ?? 0),
                                        standardBanners: tileReport?.standardBanners ?? 0, errors: tileReport?.errors ?? [])
@@ -667,7 +692,7 @@ struct Batch {
                 throw BatchIssue("Папка WBFS изменилась во время подготовки. Запусти обновление ещё раз.")
             }
             target = mergeTarget
-            bytes = try publishPrepared(from: staging, to: target)
+            bytes = try publishPrepared(from: staging, to: target, retainStaging: { retainStaging = true })
         } else {
             if case let .new(selection) = prepareDestination {
                 target = parent.appendingPathComponent(selection.lastPathComponent, isDirectory: true)
@@ -948,24 +973,39 @@ struct Batch {
 
         let staging = parent.appendingPathComponent(".wii-wbfs-\(UUID().uuidString)", isDirectory: true)
         try files.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? files.removeItem(at: staging) }
+        var retainStaging = false
+        defer { if !retainStaging { try? files.removeItem(at: staging) } }
 
         let total = toCopy.count + entries.count
         var bytes: Int64 = 0
         var copiedWii = 0
         var copiedCube = 0
         var copiedTiles = 0
-        for (index, file) in toCopy.enumerated() {
+        let groups = Dictionary(grouping: toCopy, by: transferGroup)
+        var processed = Set<[String]>()
+        var completed = 0
+        for file in toCopy {
+            let group = transferGroup(file)
+            guard processed.insert(group).inserted, let members = groups[group] else { continue }
             try cancellation.check()
-            progress(BatchProgress(total: total, completed: index, activity: file.url.lastPathComponent))
-            let target = try checkedDestination(file.path, in: staging)
-            try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try files.copyItem(at: file.url, to: target)
-            bytes += try size(file.url)
-            switch file.path[0].lowercased() {
-            case "wbfs": if partNumber(file.url) == nil { copiedWii += 1 }
+            let folder = file.path.first == "wad" ? nil : Array(file.path.dropLast())
+            let transaction = staging.appendingPathComponent(".game-\(completed)", isDirectory: true)
+            defer { if !retainStaging { try? files.removeItem(at: transaction) } }
+            for member in members {
+                progress(BatchProgress(total: total, completed: completed, activity: member.url.lastPathComponent))
+                let target = try checkedDestination(member.path, in: transaction)
+                try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try copyCardFile(member.url, to: target, size: size(member.url))
+                completed += 1
+            }
+            let name = group.last ?? file.url.lastPathComponent
+            progress(BatchProgress(total: total, completed: completed - 1, activity: "Сохраняю \(name) на накопителе"))
+            bytes += try publishPrepared(from: transaction, to: parent, gameFolder: folder,
+                                         retainStaging: { retainStaging = true })
+            switch group.first {
+            case "wbfs": copiedWii += 1
             case "games": copiedCube += 1
-            default: copiedTiles += 1
+            default: copiedTiles += members.count
             }
         }
 
@@ -983,12 +1023,48 @@ struct Batch {
         }
 
         progress(BatchProgress(total: total, completed: total, activity: "Сохраняю результат"))
-        try publishPrepared(from: staging, to: parent)
+        try publishPrepared(from: staging, to: parent, retainStaging: { retainStaging = true })
         builder?.saveChannelIDs()
         let tileFolder = Self.tilePath.reduce(parent) { $0.appendingPathComponent($1, isDirectory: true) }
         let resultFolder = mode == .tilesOnly && files.fileExists(atPath: tileFolder.path) ? tileFolder : parent
         return BatchResult(folder: resultFolder, converted: 0, copiedWii: copiedWii, gameCube: copiedCube,
                            other: 0, bytes: bytes, tiles: tileReport)
+    }
+
+    private func transferGroup(_ file: ReadyFile) -> [String] {
+        if file.path.first == "wad" { return file.path }
+        if file.path.count == 2 {
+            return [file.path[0], file.url.deletingPathExtension().lastPathComponent.lowercased()]
+        }
+        return Array(file.path.dropLast())
+    }
+
+    private func copyCardFile(_ source: URL, to target: URL, size: Int64) throws {
+        try cancellation.check()
+        let reader = try FileHandle(forReadingFrom: source)
+        defer { try? reader.close() }
+        let descriptor = try target.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+            guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return descriptor
+        }
+        let writer = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? writer.close() }
+        var written: Int64 = 0
+        while let data = try reader.read(upToCount: 4 * 1024 * 1024), !data.isEmpty {
+            try cancellation.check()
+            written += Int64(data.count)
+            guard written <= size else { throw cardSourceChanged(source) }
+            try writer.write(contentsOf: data)
+        }
+        guard written == size else { throw cardSourceChanged(source) }
+        try writer.synchronize()
+        try writer.close()
+    }
+
+    private func cardSourceChanged(_ source: URL) -> BatchIssue {
+        BatchIssue("Размер «\(source.lastPathComponent)» изменился во время копирования.")
     }
 
     private func makeTiles(
@@ -1064,7 +1140,7 @@ struct Batch {
     @discardableResult
     private func publishPrepared(
         from staging: URL, to root: URL, updating: Bool = false, additional: [ReadyFile] = [],
-        removals: [[String]] = [], retainStaging: () -> Void = {}
+        removals: [[String]] = [], gameFolder: [String]? = nil, retainStaging: () -> Void = {}
     ) throws -> Int64 {
         try cancellation.check()
         let staged = try listFiles(in: staging).map { url in
@@ -1078,7 +1154,7 @@ struct Batch {
         let backupFolder = staging.appendingPathComponent(".previous", isDirectory: true)
         if updating { try files.createDirectory(at: backupFolder, withIntermediateDirectories: false) }
         var backups: [(original: URL, saved: URL)] = []
-        var moved: [URL] = []
+        var moved: [(source: URL, target: URL)] = []
         var created: [URL] = []
         var bytes: Int64 = 0
 
@@ -1095,30 +1171,53 @@ struct Batch {
             backups.append((target, saved))
         }
 
+        func createParents(of path: [String]) throws {
+            var parent = root
+            for part in path.dropLast() {
+                parent.appendPathComponent(part, isDirectory: true)
+                if !files.fileExists(atPath: parent.path) {
+                    try files.createDirectory(at: parent, withIntermediateDirectories: false)
+                    created.append(parent)
+                }
+            }
+        }
+
         do {
+            var promotedFolder: [String]?
+            if let gameFolder, gameFolder.count == 2, ["games", "wbfs"].contains(gameFolder[0]),
+               !staged.isEmpty, staged.allSatisfy({ Array($0.path.dropLast()) == gameFolder }) {
+                let target = try checkedDestination(gameFolder + [".wii-wbfs-check"], in: root).deletingLastPathComponent()
+                if !files.fileExists(atPath: target.path) {
+                    try cancellation.check()
+                    let source = gameFolder.reduce(staging) { $0.appendingPathComponent($1, isDirectory: true) }
+                    let length = try staged.reduce(Int64(0)) { try $0 + size($1.url) }
+                    try createParents(of: gameFolder)
+                    try files.moveItem(at: source, to: target)
+                    moved.append((source, target))
+                    promotedFolder = gameFolder
+                    bytes += length
+                }
+            }
             for file in pending {
+                if let promotedFolder, Array(file.path.dropLast()) == promotedFolder { continue }
                 try cancellation.check()
                 let target = try checkedDestination(file.path, in: root)
-                var parent = root
-                for part in file.path.dropLast() {
-                    parent.appendPathComponent(part, isDirectory: true)
-                    if !files.fileExists(atPath: parent.path) {
-                        try files.createDirectory(at: parent, withIntermediateDirectories: false)
-                        created.append(parent)
-                    }
-                }
+                try createParents(of: file.path)
                 bytes += try size(file.url)
                 try preserve(target)
                 try files.moveItem(at: file.url, to: target)
-                moved.append(target)
+                moved.append((file.url, target))
             }
             for file in removable {
                 try cancellation.check()
                 try preserve(file)
             }
         } catch {
-            for file in moved.reversed() { try? files.removeItem(at: file) }
             var restorationFailed = false
+            for file in moved.reversed() {
+                do { try files.moveItem(at: file.target, to: file.source) }
+                catch { restorationFailed = true }
+            }
             for backup in backups.reversed() {
                 do { try files.moveItem(at: backup.saved, to: backup.original) }
                 catch { restorationFailed = true }
@@ -1130,7 +1229,7 @@ struct Batch {
             }
             if restorationFailed {
                 retainStaging()
-                throw BatchIssue("Не удалось вернуть некоторые файлы. Их копии сохранены в «\(backupFolder.path)».")
+                throw BatchIssue("Не удалось полностью откатить перенос. Проверь сохранённые файлы в «\(staging.path)».\n\(BatchIssue.explain(error))")
             }
             throw error
         }

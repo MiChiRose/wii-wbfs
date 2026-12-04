@@ -839,7 +839,9 @@ struct ConverterView: View {
             statusLine("stop.circle", model.mode == .doctor ? "Останавливаю проверку…" : "Отменяю и убираю незавершённую копию…",
                        tint: palette.muted)
         case .cancelled:
-            statusLine("xmark.circle", "Отменено. Можно изменить папки или запустить заново.", tint: palette.muted)
+            let message = model.mode.writesToCard ? "Остановлено. Завершённые игры уже на накопителе."
+                : "Отменено. Можно изменить папки или запустить заново."
+            statusLine("xmark.circle", message, tint: palette.muted)
         case let .done(result):
             let size = ByteCountFormatter.string(fromByteCount: result.bytes, countStyle: .file)
             VStack(alignment: .leading, spacing: 4) {
@@ -900,6 +902,10 @@ struct ConverterView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                if model.mode.writesToCard {
+                    Text("При повторе готовые копии будут пропущены.")
+                        .font(.system(size: 12)).foregroundStyle(palette.muted)
+                }
             }
         }
     }

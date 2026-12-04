@@ -300,6 +300,10 @@ final class ConverterModel: ObservableObject {
             let result: Status
             do {
                 result = try await Task.detached(priority: .userInitiated) { [weak self] () throws -> Status in
+                    let activity = mode.writesToCard ? ProcessInfo.processInfo.beginActivity(
+                        options: [.userInitiated, .automaticTerminationDisabled], reason: "Запись игр на накопитель"
+                    ) : nil
+                    defer { if let activity { ProcessInfo.processInfo.endActivity(activity) } }
                     func updateProgress(_ progress: BatchProgress) {
                         Task { @MainActor [weak self] in
                             guard let self, self.runID == id, !signal.wasRequested else { return }
@@ -352,7 +356,7 @@ final class ConverterModel: ObservableObject {
             } catch is CancellationError {
                 result = .cancelled
             } catch {
-                result = signal.wasRequested ? .cancelled : .error(BatchIssue.explain(error))
+                result = .error(BatchIssue.explain(error))
             }
             runID = nil
             cancellation = nil
