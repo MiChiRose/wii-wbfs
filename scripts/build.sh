@@ -63,7 +63,7 @@ cp "$downloads/x-channel-manager.tar.gz" "$notices/x-channel-manager-wii-source.
 cp "$node_deps/node_modules/aes-js/LICENSE.txt" "$notices/aes-js license.txt"
 cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
 tar -czf "$notices/Wii WBFS source.tar.gz" Info.plist Icon.swift WBFSApp.swift ConverterModel.swift \
-    Batch.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md Assets docs scripts
+    Batch.swift RussianPatches.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md Assets docs scripts
 
 NODE_PATH="$node_deps/node_modules" "$node_deps/node_modules/.bin/esbuild" TileEngine.ts \
     --bundle --platform=browser --format=iife --target=safari16 --minify --legal-comments=eof \
@@ -83,7 +83,7 @@ iconutil -c icns "$iconset" -o "$resources/WiiWBFSIcon.icns"
 for arch in arm64 x86_64; do
     swiftc -swift-version 6 -warnings-as-errors -O -target "${arch}-apple-macosx13.0" \
         -module-cache-path "$cache/SwiftModuleCache" \
-        Batch.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
+        Batch.swift RussianPatches.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
 done
 lipo -create "$stage/WiiWBFS-arm64" "$stage/WiiWBFS-x86_64" -output "$macos/WiiWBFS"
 codesign --force --sign - "$macos/wit"
