@@ -138,11 +138,11 @@ test('packaged WIT sees standalone Windows ISO filenames', {
   bytes.write('WITI01');
   bytes.writeUInt32BE(0x5d1c9ea3, 0x18);
   const result = [];
-  for (const name of ['single.iso', 'with spaces.iso', 'образы.iso']) {
+  for (const name of ['single.iso', 'with spaces [test] ~.iso', 'образы.iso']) {
     const iso = path.join(folder, name);
     const out = iso + '.wbfs';
     await fs.writeFile(iso, bytes);
-    for (const args of [['ID6', iso], ['COPY', '--wbfs', iso, out]]) {
+    for (const args of [['ID6', iso], ['COPY', '--wbfs', '--esc=', iso, out]]) {
       try { result.push([name, args[0], (await wit(...args)).trim(), true]); }
       catch (error) { result.push([name, args[0], error.message, false]); }
     }
