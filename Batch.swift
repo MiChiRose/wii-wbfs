@@ -314,7 +314,8 @@ struct Batch {
 
     func run(
         source: URL, parent: URL, mode: BatchMode = .prepare, tileBuilder: (any WiiTileBuilding)? = nil,
-        syncTileBuilder: (() throws -> any WiiTileBuilding)? = nil, selectedGames: Set<String>? = nil,
+        syncTileBuilder: (() throws -> any WiiTileBuilding)? = nil, tileStorage: WiiTileStorage = .sd,
+        selectedGames: Set<String>? = nil,
         cardCapacity: Int64? = nil, verifyPrepared: Bool = false, prepareDestination: PrepareDestination? = nil,
         progress: (BatchProgress) -> Void
     ) throws -> BatchResult {
@@ -325,10 +326,11 @@ struct Batch {
         try Self.validateFolders(source: source, parent: parent, mode: mode)
         if mode == .tilesOnly || mode == .transfer {
             return try runPrepared(source: source, parent: parent, mode: mode, tileBuilder: tileBuilder,
-                                   cardTileBuilder: syncTileBuilder, selectedGames: selectedGames,
+                                   cardTileBuilder: syncTileBuilder, tileStorage: tileStorage, selectedGames: selectedGames,
                                    cardCapacity: cardCapacity, progress: progress)
         }
         let sync = mode == .sync
+        let createsTiles = tileBuilder != nil || syncTileBuilder != nil
         if sync { try validateTransferSource(source, destination: parent) }
         var mergeTarget: URL?
         var mergeIdentity: [UInt64]?
@@ -355,7 +357,7 @@ struct Batch {
         let readyIDs = Set(sourceWii.values)
         let sourceTiles = sync ? Set(input.compactMap { file -> String? in
             let path = relativePath(of: file, in: source)
-            guard isTilePath(path) else { return nil }
+            guard tileStorageForWAD(path) == tileStorage else { return nil }
             return tileGameID(file.deletingPathExtension().lastPathComponent)
         }) : []
         let splitParts = Dictionary(grouping: input.filter { partNumber($0) != nil }, by: groupKey)
@@ -448,23 +450,24 @@ struct Batch {
             default:
                 guard partNumber(inputFile) == nil else { continue }
                 let relativeParent = relativePath(of: inputFile.deletingLastPathComponent(), in: source)
+                let path = relativeParent + [name]
+                let media = tileStorageForWAD(path)
                 if sync {
-                    guard isTilePath(relativeParent + [name]) else { continue }
+                    guard let media, !createsTiles || media == tileStorage else { continue }
                     let filename = tileGameID(inputFile.deletingPathExtension().lastPathComponent)
-                        .flatMap { card.tiles[$0] } ?? name
-                    work.append(Work(label: name, folder: Self.tilePath, job: .copyGame([inputFile], names: [filename])))
+                        .flatMap { card.tiles[media]?[$0] } ?? name
+                    work.append(Work(label: name, folder: media.path, job: .copyGame([inputFile], names: [filename])))
                     continue
                 }
                 if let mergeTarget {
-                    let path = relativeParent + [name]
-                    if isTilePath(path) {
+                    if let media {
                         let id = tileGameID(inputFile.deletingPathExtension().lastPathComponent)
-                        if id.flatMap({ card.tiles[$0] }) != nil || tileBuilder != nil || syncTileBuilder != nil { continue }
+                        if id.flatMap({ card.tiles[media]?[$0] }) != nil || (createsTiles && media == tileStorage) { continue }
                     }
                     let existing = try checkedDestination(path, in: mergeTarget)
                     if files.fileExists(atPath: existing.path) { continue }
                 }
-                if tileBuilder != nil && relativeParent.prefix(2).map({ $0.lowercased() }) == ["wad", "wii game tiles"] {
+                if tileBuilder != nil && relativeParent.prefix(2).map({ $0.lowercased() }) == tileStorage.path.map({ $0.lowercased() }) {
                     continue
                 }
                 work.append(Work(label: name, folder: relativeParent, job: .copyOther(inputFile)))
@@ -484,7 +487,8 @@ struct Batch {
 
         let indexURL = try sync ? checkedDestination(Self.syncPath, in: parent) : nil
         let oldIndex = try indexURL.map { try loadSyncIndex(at: $0) } ?? [:]
-        let missing = sync || mergeTarget != nil ? tiles.filter { card.tiles[$0.id] == nil && !sourceTiles.contains($0.id) } : tiles
+        let missing = sync || mergeTarget != nil
+            ? tiles.filter { card.tiles[tileStorage]?[$0.id] == nil && !sourceTiles.contains($0.id) } : tiles
         var conversionDigests: [String: String] = [:]
         var reusableConversions = Set<String>()
         if sync {
@@ -667,7 +671,7 @@ struct Batch {
                 }
                 return TileInput(tile: tile, disc: disc)
             }
-            let batch = try makeTiles(entries, in: staging, builder: builder,
+            let batch = try makeTiles(entries, in: staging, builder: builder, storage: tileStorage,
                                       completed: work.count, total: total, progress: progress,
                                       errorName: sync || mergeTarget != nil ? "Ошибки плиток \(UUID().uuidString.prefix(8)).txt" : "Ошибки плиток.txt")
             tileReport = batch.report
@@ -728,13 +732,11 @@ struct Batch {
         let path: [String]
     }
 
-    private static let tilePath = ["wad", "Wii Game Tiles"]
-
     private struct CardGames {
         var wii: [String: String] = [:]
         var cube: [String: String] = [:]
         var cubeDiscs: [String: Set<UInt8>] = [:]
-        var tiles: [String: String] = [:]
+        var tiles: [WiiTileStorage: [String: String]] = [:]
     }
 
     private struct SyncRecord: Codable, Equatable {
@@ -752,9 +754,9 @@ struct Batch {
         return tail.hasPrefix(" [") && Self.isGameID(id) ? id : nil
     }
 
-    private func isTilePath(_ path: [String]) -> Bool {
-        path.count == 3 && path[0].lowercased() == "wad" &&
-            path[1].lowercased() == "wii game tiles" && path[2].lowercased().hasSuffix(".wad")
+    private func tileStorageForWAD(_ path: [String]) -> WiiTileStorage? {
+        guard path.count == 3, path[0].lowercased() == "wad", path[2].lowercased().hasSuffix(".wad") else { return nil }
+        return WiiTileStorage.allCases.first { path[1].caseInsensitiveCompare($0.folderName) == .orderedSame }
     }
 
     private func validateTransferSource(_ source: URL, destination: URL) throws {
@@ -794,8 +796,8 @@ struct Batch {
                     if result.cube.updateValue(path[1], forKey: id) != nil {
                         throw BatchIssue("На карте несколько папок GameCube с кодом \(id).")
                     }
-                } else if isTilePath(path), let id = tileGameID(file.deletingPathExtension().lastPathComponent) {
-                    if result.tiles.updateValue(path[2], forKey: id) != nil {
+                } else if let storage = tileStorageForWAD(path), let id = tileGameID(file.deletingPathExtension().lastPathComponent) {
+                    if result.tiles[storage, default: [:]].updateValue(path[2], forKey: id) != nil {
                         throw BatchIssue("На карте несколько файлов плиток с кодом \(id).")
                     }
                 }
@@ -857,7 +859,8 @@ struct Batch {
 
     private func runPrepared(
         source: URL, parent: URL, mode: BatchMode, tileBuilder: (any WiiTileBuilding)?,
-        cardTileBuilder: (() throws -> any WiiTileBuilding)?, selectedGames: Set<String>?, cardCapacity: Int64?,
+        cardTileBuilder: (() throws -> any WiiTileBuilding)?, tileStorage: WiiTileStorage,
+        selectedGames: Set<String>?, cardCapacity: Int64?,
         progress: (BatchProgress) -> Void
     ) throws -> BatchResult {
         if mode == .tilesOnly && (source.path != parent.path || tileBuilder == nil) {
@@ -894,9 +897,10 @@ struct Batch {
             throw BatchIssue("Выбери готовую папку, внутри которой находятся wbfs или games.")
         }
 
-        let existingTiles = input.filter {
-            $0.path.count == 3 && $0.path[0].lowercased() == "wad" &&
-                $0.path[1].lowercased() == "wii game tiles" && $0.url.pathExtension.lowercased() == "wad"
+        let createsTiles = tileBuilder != nil || cardTileBuilder != nil
+        let existingTiles = input.filter { file in
+            guard let media = tileStorageForWAD(file.path) else { return false }
+            return !createsTiles || media == tileStorage
         }
         let knownTileNames = Set(existingTiles.map { $0.path[2].lowercased() })
         let knownTileIDs = Set(existingTiles.compactMap { tileGameID($0.url.deletingPathExtension().lastPathComponent) })
@@ -923,10 +927,10 @@ struct Batch {
             let tile = WiiTile(id: id, title: displayTitle(of: file.url, id: id, fallback: header?.title ?? name),
                                folderName: name, gameCube: gameCube)
             choices.append(tile)
-            guard tileBuilder != nil || cardTileBuilder != nil else { continue }
+            guard createsTiles else { continue }
             let tileFilename = name + ".wad"
             if knownTileIDs.contains(id) || knownTileNames.contains(tileFilename.lowercased()) { continue }
-            let destination = try checkedDestination(Self.tilePath + [tileFilename], in: parent)
+            let destination = try checkedDestination(tileStorage.path + [tileFilename], in: parent)
             if files.fileExists(atPath: destination.path) { continue }
             entries.append(TileInput(tile: tile, disc: file.url))
         }
@@ -954,7 +958,11 @@ struct Batch {
                     throw BatchIssue("«\(file.url.lastPathComponent)» превышает лимит FAT32. Сначала используй режим «Подготовить игры».")
                 }
                 let root = file.path[0].lowercased()
-                let path = root == "wad" ? Self.tilePath + [file.path[2]] : [root] + file.path.dropFirst()
+                let path = if let media = tileStorageForWAD(file.path) {
+                    media.path + [file.path[2]]
+                } else {
+                    [root] + file.path.dropFirst()
+                }
                 let canonical = ReadyFile(url: file.url, path: path)
                 guard try needsCopy(canonical, to: parent) else { continue }
                 if let id {
@@ -1011,7 +1019,7 @@ struct Batch {
 
         var tileReport: WiiTileReport?
         if let builder, !entries.isEmpty {
-            let generated = try makeTiles(entries, in: staging, builder: builder,
+            let generated = try makeTiles(entries, in: staging, builder: builder, storage: tileStorage,
                                           completed: toCopy.count, total: total, progress: progress,
                                           errorName: "Ошибки плиток \(UUID().uuidString.prefix(8)).txt")
             let report = generated.report
@@ -1025,7 +1033,7 @@ struct Batch {
         progress(BatchProgress(total: total, completed: total, activity: "Сохраняю результат"))
         try publishPrepared(from: staging, to: parent, retainStaging: { retainStaging = true })
         builder?.saveChannelIDs()
-        let tileFolder = Self.tilePath.reduce(parent) { $0.appendingPathComponent($1, isDirectory: true) }
+        let tileFolder = tileStorage.path.reduce(parent) { $0.appendingPathComponent($1, isDirectory: true) }
         let resultFolder = mode == .tilesOnly && files.fileExists(atPath: tileFolder.path) ? tileFolder : parent
         return BatchResult(folder: resultFolder, converted: 0, copiedWii: copiedWii, gameCube: copiedCube,
                            other: 0, bytes: bytes, tiles: tileReport)
@@ -1069,9 +1077,10 @@ struct Batch {
 
     private func makeTiles(
         _ entries: [TileInput], in staging: URL, builder: any WiiTileBuilding,
-        completed: Int, total: Int, progress: (BatchProgress) -> Void, errorName: String = "Ошибки плиток.txt"
+        storage: WiiTileStorage, completed: Int, total: Int, progress: (BatchProgress) -> Void,
+        errorName: String = "Ошибки плиток.txt"
     ) throws -> (report: WiiTileReport, bytes: Int64) {
-        let folder = Self.tilePath.reduce(staging) { $0.appendingPathComponent($1, isDirectory: true) }
+        let folder = storage.path.reduce(staging) { $0.appendingPathComponent($1, isDirectory: true) }
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         var succeeded = 0
         var standard = 0
@@ -1593,7 +1602,9 @@ struct Batch {
     private func syncGameID(_ work: Work, cubeIDByFolder: [String: String]) -> String? {
         if let id = work.gameID { return id }
         if work.folder.first == "games" { return cubeIDByFolder[work.folder[1]] }
-        if work.folder == Self.tilePath { return tileGameID(URL(fileURLWithPath: work.label).deletingPathExtension().lastPathComponent) }
+        if WiiTileStorage.allCases.contains(where: { $0.path == work.folder }) {
+            return tileGameID(URL(fileURLWithPath: work.label).deletingPathExtension().lastPathComponent)
+        }
         return nil
     }
 

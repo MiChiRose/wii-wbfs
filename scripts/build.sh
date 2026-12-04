@@ -11,7 +11,7 @@ wit="$vendor/wit-v3.05a-r8638-mac"
 node_deps="$vendor/node"
 product="$project/dist/Wii WBFS.app"
 
-for command in swiftc lipo codesign sips iconutil node npm curl shasum; do
+for command in swiftc lipo codesign sips iconutil node npm curl shasum unzip patch; do
     if ! command -v "$command" >/dev/null; then
         printf 'Required build tool missing: %s\n' "$command" >&2
         exit 1
@@ -36,10 +36,13 @@ fetch x-channel-manager.tar.gz a4819b08ef0e03983860379b4b67980541947ae1a95ef7f5d
     https://codeload.github.com/Hackerman696/x-channel-manager-wii/tar.gz/405d74457684bac8194179b2c88f6eeb6a1ced78
 fetch usbloadergx-uneo.wad 17fed08e433b4baccf020fbf73aa28c8b7a21426d82f909ecb1281410521b3cb \
     'https://raw.githubusercontent.com/wiidev/usbloadergx/0eb2244f711e6ab5eab78518ba236306c362c753/USBLoaderGX_forwarder%5BUNEO%5D.wad'
+fetch wiigsc-1.1.zip 1da88f26ae48afad0815c4399190d92a2941d44cada3566dd026749d76672e82 \
+    https://github.com/modmii/WiiGSC/releases/download/1.1/WiiGSC.zip
 fetch wit.tar.gz 670fd1920eb0390ecdc2553942df71f0ced43c63c8e83588a23705b569d25213 \
     https://wit.wiimm.de/download/wit-v3.05a-r8638-mac.tar.gz
 
 tar -xzf "$downloads/x-channel-manager.tar.gz" --strip-components 1 -C "$channels"
+patch -s "$channels/src/lib/wad/modern-generator.ts" < scripts/wiigsc-usb.patch
 tar -xzf "$downloads/wit.tar.gz" -C "$vendor"
 cp scripts/package.json scripts/package-lock.json "$node_deps/"
 npm ci --prefix "$node_deps" --cache "$cache/npm-cache" --prefer-offline --ignore-scripts --no-audit --no-fund --userconfig /dev/null --registry https://registry.npmjs.org
@@ -57,6 +60,9 @@ cp "$wit/bin/wit" "$macos/wit"
 cp "$wit/gpl-2.0.txt" "$wit_notes/GPL-2.0.txt"
 cp "$wit/doc/wit-source.txt" "$wit_notes/Source.txt"
 cp "$channels/assets/wiigsc-v1.1/"{universal-base.wxd,USBLoaderGXForwarderSD.dol} "$tiles/"
+unzip -p "$downloads/wiigsc-1.1.zip" 'Loaders/USBLoaderGXForwarder.dol' > "$tiles/USBLoaderGXForwarder.dol"
+printf '%s  %s\n' ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671 \
+    "$tiles/USBLoaderGXForwarder.dol" | shasum -a 256 -c --status
 cp "$downloads/usbloadergx-uneo.wad" "$tiles/loader-banner.wad"
 cp "$channels/THIRD_PARTY_NOTICES.md" "$notices/X-Channel Manager Wii notices.md"
 cp "$downloads/x-channel-manager.tar.gz" "$notices/x-channel-manager-wii-source.tar.gz"

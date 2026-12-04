@@ -99,6 +99,13 @@ final class ConverterModel: ObservableObject {
             clearMessage()
         }
     }
+    @Published var tileStorage: WiiTileStorage {
+        didSet {
+            preferences.set(tileStorage.rawValue, forKey: "wiiTileStorage")
+            updateOutputPlan()
+            clearMessage()
+        }
+    }
 
     private let preferences: UserDefaults
     private let tool: URL?
@@ -118,15 +125,14 @@ final class ConverterModel: ObservableObject {
         self.scan = scan
         verifyPrepared = preferences.object(forKey: "verifyPreparedGames") as? Bool ?? true
         createTiles = preferences.object(forKey: "createWiiTiles") as? Bool ?? true
+        tileStorage = preferences.string(forKey: "wiiTileStorage").flatMap(WiiTileStorage.init(rawValue:)) ?? .sd
         keyFile = preferences.string(forKey: "wiiKeyFilePath").map { URL(fileURLWithPath: $0) }
     }
 
     var busy: Bool { runID != nil }
     var hasKeyFile: Bool {
-        if mode.writesToCard {
-            return WiiTileBuilder.locateKey(on: transferParent, in: source, saved: keyFile) != nil
-        }
-        return keyFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        WiiTileBuilder.locateKey(on: mode.writesToCard ? transferParent : nil, in: source, saved: keyFile,
+                                 mountedVolumes: drives.filter { !$0.network }.map(\.url)) != nil
     }
     var destination: URL? {
         switch mode {
@@ -189,7 +195,7 @@ final class ConverterModel: ObservableObject {
 
     func selectParent(startingAt location: URL? = nil) {
         guard !busy, mode != .tilesOnly, mode != .doctor, let selected = pickFolder(
-            title: mode.writesToCard ? "Открой корень SD-карты" : "Выбери, куда сохранить копию",
+            title: mode.writesToCard ? "Выбери корень SD-карты или USB-флешки" : "Выбери, куда сохранить копию",
             start: location ?? destination, canCreate: !mode.writesToCard
         ) else { return }
         setParent(selected)
@@ -230,24 +236,27 @@ final class ConverterModel: ObservableObject {
         }
     }
 
-    func selectKey() {
-        guard !busy else { return }
+    @discardableResult
+    func selectKey() -> Bool {
+        guard !busy else { return false }
         let panel = NSOpenPanel()
         panel.title = "Выбери keys.bin"
-        panel.message = "Файл keys.bin лежит рядом с nand.bin в резервной копии BootMii."
+        panel.message = "Выбери keys.bin с SD-карты или из резервной копии BootMii на Mac."
         panel.prompt = "Выбрать"
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = keyFile?.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let file = panel.url else { return }
+        guard panel.runModal() == .OK, let file = panel.url else { return false }
         do {
             _ = try WiiTileBuilder.readSharedKey(file)
             preferences.set(file.path, forKey: "wiiKeyFilePath")
             keyFile = file
             clearMessage()
+            return true
         } catch {
             status = .error(BatchIssue.explain(error))
+            return false
         }
     }
 
@@ -281,11 +290,9 @@ final class ConverterModel: ObservableObject {
         let merging: Bool = if case .update = confirmedDestination { true } else { false }
         let makeTiles = needsTileBuilder
         let verify = mode == .prepare && verifyPrepared
-        if !mode.writesToCard && !merging && makeTiles && !hasKeyFile {
-            selectKey()
-            guard hasKeyFile else { return }
-        }
         let savedKey = keyFile
+        let tileStorage = tileStorage
+        let scan = scan
         let localizationParent = applyRussianPatch ? parent : nil
         let localArchive = russianArchive
         let assets = tileAssets
@@ -320,19 +327,19 @@ final class ConverterModel: ObservableObject {
                                                              archive: localArchive, progress: updateProgress))
                     }
                     try Batch.validateFolders(source: source, parent: parent, mode: mode)
-                    let key = mode.writesToCard
-                        ? WiiTileBuilder.locateKey(on: parent, in: source, saved: savedKey)
-                        : savedKey
                     func makeBuilder() throws -> any WiiTileBuilding {
+                        let key = WiiTileBuilder.locateKey(on: mode.writesToCard ? parent : nil, in: source,
+                                                           saved: savedKey,
+                                                           mountedVolumes: scan().filter { !$0.network }.map(\.url))
                         guard let key else { throw MissingTileKey() }
                         guard let assets else { throw BatchIssue("В приложении отсутствует генератор плиток.") }
-                        return try WiiTileBuilder(keyFile: key, assets: assets)
+                        return try WiiTileBuilder(keyFile: key, assets: assets, storage: tileStorage)
                     }
                     let deferredTiles = mode.writesToCard || merging
                     let builder = try makeTiles && !deferredTiles ? makeBuilder() : nil
                     let syncBuilder: (() throws -> any WiiTileBuilding)? = makeTiles && deferredTiles ? makeBuilder : nil
                     return .done(try batch.run(source: source, parent: parent, mode: mode, tileBuilder: builder,
-                                               syncTileBuilder: syncBuilder, selectedGames: selectedGames,
+                                               syncTileBuilder: syncBuilder, tileStorage: tileStorage, selectedGames: selectedGames,
                                                verifyPrepared: verify, prepareDestination: confirmedDestination,
                                                progress: updateProgress))
                 }.value
@@ -344,14 +351,11 @@ final class ConverterModel: ObservableObject {
                 status = .idle
                 spacePrompt = prompt
                 return
-            } catch is MissingTileKey where (mode.writesToCard || merging) && !signal.wasRequested {
+            } catch is MissingTileKey where !signal.wasRequested {
                 runID = nil
                 cancellation = nil
                 status = .idle
-                selectKey()
-                if keyFile != nil && hasKeyFile {
-                    convert(selectedGames: selectedGames, prepareDestination: prepareDestination)
-                }
+                if selectKey() { convert(selectedGames: selectedGames, prepareDestination: prepareDestination) }
                 return
             } catch is CancellationError {
                 result = .cancelled
@@ -396,7 +400,7 @@ final class ConverterModel: ObservableObject {
                 output = nil
             }
         case .tilesOnly:
-            output = source?.appendingPathComponent("wad/Wii Game Tiles", isDirectory: true)
+            output = source?.appendingPathComponent(tileStorage.path.joined(separator: "/"), isDirectory: true)
         case .transfer, .sync:
             output = transferParent
         case .doctor, .localize:

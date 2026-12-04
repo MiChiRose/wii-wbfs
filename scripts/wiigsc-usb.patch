@@ -1,0 +1,10 @@
+--- modern-generator.ts
++++ modern-generator.ts
+@@ -262,4 +262,5 @@
+   const sourceSha256 = await sha256Hex(forwarderDol);
+-  if (sourceSha256 !== MODERN_WIIGSC_GX_SD_FORWARDER_SHA256) {
+-    throw new Error(`Modern WiiGSC GX-SD forwarder hash mismatch: ${sourceSha256}.`);
++  const usbForwarderSha256 = "ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671";
++  if (sourceSha256 !== MODERN_WIIGSC_GX_SD_FORWARDER_SHA256 && sourceSha256 !== usbForwarderSha256) {
++    throw new Error(`Modern WiiGSC GX forwarder hash mismatch: ${sourceSha256}.`);
+   }
