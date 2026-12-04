@@ -1,7 +1,7 @@
 <h1 align="center">Wii WBFS</h1>
 
 <p align="center">
-  <img src="docs/readme-crew.jpg" alt="Три улыбающихся человечка вместе держат SD-карту с цветными игровыми плитками">
+  <img src="docs/readme-crew.png" alt="Три улыбающихся человечка вместе держат SD-карту с цветными игровыми плитками">
 </p>
 
 <p align="center"><strong>Подготовь игры Wii и GameCube на Mac и перенеси их на SD-карту или USB.</strong></p>
