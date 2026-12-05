@@ -1,0 +1,253 @@
+'use strict';
+
+const get = id => document.getElementById(id);
+const modes = {
+  prepare: ['Подготовка игр', 'Собери папку с играми Wii и GameCube для своей консоли.', 'Преобразовать'],
+  tiles: ['Плитки для Wii', 'Создай плитки или обнови картинки GameCube в готовой папке с играми.', 'Создать плитки'],
+  transfer: ['На SD-карту', 'Перенеси готовую библиотеку на SD-карту или USB-накопитель.', 'Скопировать на карту'],
+  sync: ['Обновить SD', 'Добавь новые игры или обнови выбранные файлы на карте.', 'Обновить карту'],
+  doctor: ['Игровой доктор', 'Выбери папку с играми, папку saves или отдельную карту памяти (.raw).', 'Проверить']
+};
+const prompts = get('prompt');
+const tabButtons = [...document.querySelectorAll('[data-mode]')];
+let paths = {};
+let mode = 'prepare';
+let busy = false;
+let folderResult = false;
+let progressLabel = '';
+
+function status(text, failure = false) {
+  get('status').textContent = text;
+  get('status').classList.toggle('error', failure);
+}
+
+function location(name, value, placeholder) {
+  get(name).textContent = value || placeholder;
+  get(name).title = value || '';
+}
+
+function draw() {
+  const [title, description, action] = modes[mode];
+  get('heading').textContent = title;
+  get('description').textContent = description;
+  get('run').textContent = action;
+  for (const button of tabButtons) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  const file = mode === 'doctor';
+  const card = mode === 'transfer' || mode === 'sync';
+  get('location-title').textContent = file ? 'Что проверить' : 'Папки';
+  get('source-label').textContent = file ? 'Образ, сохранения или папка' : mode === 'transfer' || mode === 'tiles' ? 'Готовая папка' : 'Исходная папка';
+  get('source-file').hidden = !file;
+  get('destination-row').hidden = file || mode === 'tiles';
+  get('destination-label').textContent = card ? 'SD-карта или USB' : 'Куда сохранить';
+  location('source-path', paths.source, file ? 'Файл или папка с играми' : 'Папка с играми');
+  location('destination-path', paths.destination, card ? 'Корень карты или USB-накопителя' : 'Рядом с исходной папкой');
+  location('key-path', paths.key, 'Приложение ищет его и на карте');
+  get('options').hidden = file;
+  get('verify-row').hidden = mode !== 'prepare';
+  get('tiles-row').hidden = mode === 'tiles';
+  get('storage-row').hidden = mode === 'prepare' && !get('tiles').checked;
+  get('storage').disabled = busy;
+  get('key-row').hidden = mode !== 'tiles' && !get('tiles').checked;
+  get('run').disabled = busy || !paths.source || (card && !paths.destination);
+  get('cancel').hidden = !busy;
+  get('progress').hidden = !busy;
+  get('show-result').hidden = busy || !folderResult;
+  for (const button of [...tabButtons, 'source', 'source-file', 'destination', 'key', 'verify', 'tiles'].map(value =>
+    typeof value === 'string' ? get(value) : value)) button.disabled = busy;
+}
+
+async function pick(field, file = false) {
+  paths = await window.wii.pick(field, file);
+  if (paths.error) status(paths.error, true);
+  else if (paths.source) status('Готово к запуску.');
+  if (field === 'source') {
+    folderResult = false;
+    get('findings-section').hidden = true;
+  }
+  draw();
+  return !paths.error;
+}
+
+function prompt(title, explanation, buttons) {
+  get('dialog-title').textContent = title;
+  get('dialog-text').textContent = explanation;
+  const content = get('dialog-content');
+  const actions = get('dialog-actions');
+  content.replaceChildren();
+  actions.replaceChildren();
+  const created = buttons.map(info => {
+    const button = document.createElement('button');
+    button.textContent = info.label;
+    if (info.primary) button.className = 'primary';
+    button.addEventListener('click', () => {
+      prompts.close();
+      info.run?.();
+    });
+    actions.append(button);
+    return button;
+  });
+  prompts.showModal();
+  return { content, buttons: created };
+}
+
+const units = bytes => new Intl.NumberFormat('ru', {
+  style: 'unit', unit: bytes >= 1e9 ? 'gigabyte' : 'megabyte', maximumFractionDigits: 2
+}).format(bytes / (bytes >= 1e9 ? 1e9 : 1e6));
+
+function chooseGames(result, previous) {
+  const checked = new Set(result.games.map(game => game.id));
+  const wrapper = prompt('На карте не хватает места', `Свободно ${units(result.available)}. Сними галочки с игр, которые оставишь на потом.`, [
+    { label: 'Отмена' }, { label: 'Далее', primary: true, run: () => run({ ...previous, selected: [...checked] }) }
+  ]);
+  const list = document.createElement('div');
+  list.className = 'choices';
+  const message = document.createElement('p');
+  message.setAttribute('role', 'status');
+  function update() {
+    const needed = result.games.filter(game => checked.has(game.id)).reduce((total, game) => total + game.bytes, 0);
+    message.textContent = `Выбрано ${units(needed)} из ${units(result.available)}.`;
+    wrapper.buttons[1].disabled = !checked.size || needed > result.available;
+  }
+  for (const game of result.games) {
+    const row = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = true;
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) checked.add(game.id);
+      else checked.delete(game.id);
+      update();
+    });
+    row.append(checkbox, `${game.title} · ${game.bytes ? units(game.bytes) : 'Уже на карте'}`);
+    list.append(row);
+  }
+  wrapper.content.append(list, message);
+  update();
+}
+
+function showFindings(findings) {
+  const list = get('findings');
+  list.replaceChildren();
+  for (const report of findings) {
+    const row = document.createElement('li');
+    const title = document.createElement('strong');
+    const file = document.createElement('small');
+    const body = document.createElement('span');
+    row.dataset.result = report.status;
+    const result = { ok: 'Проверено', error: 'Ошибка', skipped: 'Пропущено' }[report.status];
+    title.textContent = `${result} · ${report.title}`;
+    file.textContent = report.file;
+    body.textContent = [report.text, ...report.notes].join(' ');
+    row.append(title, file, body);
+    list.append(row);
+  }
+  get('findings-section').hidden = false;
+  get('findings-section').scrollIntoView({ block: 'start' });
+}
+
+async function run(extra = {}) {
+  if (busy) return;
+  busy = true;
+  folderResult = false;
+  progressLabel = '';
+  get('findings-section').hidden = true;
+  status('Готовлю операцию…');
+  get('progress').removeAttribute('value');
+  draw();
+  let result;
+  try {
+    result = await window.wii.run({
+      mode, storage: get('storage').value, verify: get('verify').checked, tiles: get('tiles').checked, ...extra
+    });
+  } catch (error) {
+    result = { status: 'error', message: error.message };
+  }
+  busy = false;
+  if (result.status === 'done') folderResult = true;
+  draw();
+  switch (result.status) {
+    case 'done':
+      status(`Готово. Записано образов: ${result.written} · Пропущено: ${result.preserved} · Плиток: ${result.tiles}.`);
+      break;
+    case 'diagnosed': {
+      const errors = result.findings.filter(find => find.status === 'error').length;
+      status(`Проверено файлов: ${result.findings.length} · Ошибок: ${errors}.`, errors > 0);
+      showFindings(result.findings);
+      break;
+    }
+    case 'conflict':
+      status('Выбери, куда сохранить готовые игры.');
+      prompt('Папка WBFS уже есть', `Обнови «${result.existing}» или создай отдельную копию «${result.next}».`, [
+        { label: 'Отмена' }, { label: 'Создать новую', run: () => run({ choice: 'new' }) },
+        { label: 'Обновить папку', primary: true, run: () => run({ choice: 'merge' }) }
+      ]);
+      break;
+    case 'capacity':
+      status('Выбери игры, которые поместятся на карту.');
+      chooseGames(result, extra);
+      break;
+    case 'key':
+      status('Для создания плиток нужен keys.bin из бэкапа BootMii.');
+      prompt('Выбери ключ BootMii', 'Приложение читает ключ локально. Он нужен только для создания плиток.', [
+        { label: 'Отмена' },
+        { label: 'Выбрать keys.bin…', primary: true, run: async () => { if (await pick('key') && paths.key) await run(extra); } }
+      ]);
+      break;
+    case 'cancelled': status('Отменено. Можно запустить снова.'); break;
+    default: status(result.message, true); break;
+  }
+}
+
+for (const button of tabButtons) {
+  button.addEventListener('click', () => {
+    mode = button.dataset.mode;
+    folderResult = false;
+    get('findings-section').hidden = true;
+    status('Выбери исходные файлы и место назначения.');
+    draw();
+  });
+}
+for (const field of ['source', 'destination', 'key']) get(field).addEventListener('click', () => pick(field));
+get('source-file').addEventListener('click', () => pick('source', true));
+get('tiles').addEventListener('change', draw);
+get('run').addEventListener('click', () => run());
+get('cancel').addEventListener('click', () => window.wii.cancel());
+get('show-result').addEventListener('click', async () => {
+  const error = await window.wii.showResult();
+  if (error) status(error, true);
+});
+get('help').addEventListener('click', showHelp);
+function showHelp() {
+  const wrapper = prompt('Быстрый старт', 'Выбери один из режимов в верхней панели.', [{ label: 'Понятно', primary: true }]);
+  const steps = [
+    '«Подготовить игры» создаёт новую папку WBFS из твоих образов.',
+    '«На SD-карту» переносит готовые игры. Если места мало, выбери, во что хочешь сыграть.',
+    '«Только плитки» создаёт ярлыки для меню Wii. Устанавливаются они на самой консоли.',
+    '«Игровой доктор» проверяет файлы и подскажет, если образ повреждён.'
+  ];
+  const list = document.createElement('ol');
+  for (const text of steps) {
+    const row = document.createElement('li');
+    row.textContent = text;
+    list.append(row);
+  }
+  wrapper.content.append(list);
+}
+
+const artwork = { green: 'wii', wii: 'wii', gameCube: 'gameCube', wiiU: 'wiiU' };
+function setTheme(theme) {
+  if (!Object.hasOwn(artwork, theme)) theme = 'wii';
+  document.body.dataset.theme = get('theme').value = theme;
+  for (const id of ['hero-art', 'brand-art']) get(id).src = `media/${artwork[theme]}.png`;
+  localStorage.setItem('wii-theme', theme);
+}
+get('theme').addEventListener('change', event => setTheme(event.target.value));
+setTheme(localStorage.getItem('wii-theme'));
+window.wii.onProgress(({ done, total, label }) => {
+  if (label !== progressLabel) { status(label); progressLabel = label; }
+  if (total) {
+    get('progress').max = total;
+    get('progress').value = done;
+  } else get('progress').removeAttribute('value');
+});
+window.wii.state().then(value => { paths = value; draw(); });

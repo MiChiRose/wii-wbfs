@@ -1,0 +1,10 @@
+{
+  "name": "wii-wbfs",
+  "version": "1.10.3",
+  "private": true,
+  "productName": "Wii WBFS",
+  "author": "Yura Menschikov",
+  "license": "GPL-2.0-only",
+  "description": "Wii and GameCube library manager for Windows",
+  "main": "main.cjs"
+}

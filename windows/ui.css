@@ -1,0 +1,127 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+  --canvas: #f2f8fc; --side: #e4f0f7; --panel: #fff;
+  --ink: #182f43; --muted: #445b6c; --line: #b8cbda;
+  --top: #266e9c; --bottom: #10446c; --ring: #1b6e9b; --danger: #922a30;
+  --corner: 15px;
+}
+body[data-theme="green"] {
+  --canvas: #f5faf7; --side: #e5f1e9; --ink: #173a2d; --muted: #3b5f50;
+  --line: #b8d1c2; --top: #26775e; --bottom: #144c3b; --ring: #236f55;
+}
+body[data-theme="gameCube"] {
+  --canvas: #f5f1fc; --side: #ede5fa; --ink: #301b4b; --muted: #55446d;
+  --line: #cdbde7; --top: #6443a5; --bottom: #432877; --ring: #6849a5; --corner: 8px;
+}
+body[data-theme="wiiU"] {
+  --canvas: #eef5fe; --side: #162848; --ink: #152c48; --muted: #3d5774;
+  --line: #b8cde6; --top: #235ba2; --bottom: #12386b; --ring: #1c58a0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #14212c; --side: #192c3a; --panel: #223345; --ink: #ecf7ff;
+    --muted: #bfd3e3; --line: #506780; --top: #1f6493; --bottom: #0e4169;
+    --ring: #88d1ff; --danger: #ffa9a9;
+  }
+  body[data-theme="green"] {
+    --canvas: #192721; --side: #1e3329; --panel: #273b32; --ink: #eafaef;
+    --muted: #b6d6c5; --line: #577467; --top: #22775b; --bottom: #154c3b; --ring: #8cdabc;
+  }
+  body[data-theme="gameCube"] {
+    --canvas: #211833; --side: #2a2040; --panel: #35264c; --ink: #f4edfc;
+    --muted: #d5c3ec; --line: #6c5785; --top: #6643a8; --bottom: #472b81; --ring: #c9b3fa;
+  }
+  body[data-theme="wiiU"] {
+    --canvas: #17273e; --side: #101d33; --panel: #253c5d; --ink: #edf6ff;
+    --muted: #bcd2ea; --line: #557095; --top: #2866ae; --bottom: #163f76; --ring: #9bc5ff;
+  }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0; min-height: 100dvh; display: grid; grid-template-columns: 190px minmax(0, 1fr);
+  color: var(--ink); background: var(--canvas);
+}
+.sidebar {
+  border-right: 1px solid var(--line); padding: 25px 17px 20px; display: flex; flex-direction: column;
+  background: linear-gradient(146deg, color-mix(in srgb, var(--side), white 9%), var(--side));
+}
+body[data-theme="wiiU"] .sidebar { color: #edf6ff; --muted: #bcd2ea }
+.identity { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 19px }
+.identity img { width: 36px; height: 36px; object-fit: contain; filter: drop-shadow(0 2px 4px #0a27404a) }
+.sidebar p { margin: 12px 0; color: var(--muted); font-size: 13px }
+.sidebar-bottom { margin-top: auto; display: grid; gap: 8px }
+.sidebar-bottom label, .label { color: var(--muted); font-size: 12px }
+select { background: var(--panel); color: var(--ink) }
+main { height: 100dvh; display: flex; flex-direction: column; min-width: 0 }
+.scroll { overflow: auto; flex: 1 }
+.content { max-width: 805px; padding: 30px 27px 40px; margin-inline: auto }
+header { display: flex; align-items: center; justify-content: space-between; gap: 15px }
+header img { width: 86px; height: 62px; object-fit: contain; filter: drop-shadow(0 3px 5px #0a274052) }
+h1 { margin: 0; font-size: 33px; line-height: 1.13; letter-spacing: -.025em }
+header p { margin: 7px 0 0; color: var(--muted) }
+h2 { font-size: 15px; margin: 0 0 8px }
+nav {
+  display: flex; flex-wrap: wrap; gap: 4px; margin: 24px 0 22px; padding: 4px;
+  border: 1px solid var(--line); border-radius: var(--corner); background: color-mix(in srgb, var(--canvas), var(--panel));
+}
+button, select {
+  font: inherit; padding: 7px 11px; border: 1px solid var(--line); border-radius: 8px;
+  background: linear-gradient(var(--panel), var(--canvas)); color: var(--ink);
+}
+button:not(:disabled), select { cursor: pointer }
+button:hover:not(:disabled), select:hover { border-color: var(--ring) }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px }
+button:disabled { opacity: .58 }
+nav button { border-color: transparent; background: transparent; padding: 6px 9px; font-weight: 600; white-space: nowrap }
+nav button[aria-pressed="true"], button.primary {
+  background: linear-gradient(var(--top), var(--bottom)); color: white;
+  border-color: var(--bottom); box-shadow: inset 0 1px 2px #ffffff66, 0 2px 4px #152d552c;
+}
+.quiet { background: transparent; border-color: transparent; color: inherit; text-align: left; padding-left: 0 }
+section + section { margin-top: 20px }
+.card {
+  border: 1px solid var(--line); border-radius: var(--corner);
+  background: linear-gradient(var(--panel), color-mix(in srgb, var(--panel), var(--canvas) 55%));
+  box-shadow: inset 0 1px 1px #ffffff5c, 0 2px 5px #14355316;
+}
+.location { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 13px 14px }
+.location > div:first-child { min-width: 0 }
+.location strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.label { margin: 0 0 2px }
+.location + .location, .option + .option, .option + .location { border-top: 1px solid var(--line) }
+.option { display: flex; align-items: flex-start; gap: 11px; padding: 12px 14px }
+.option input { accent-color: var(--ring); margin-top: 4px; width: 16px; height: 16px }
+small { display: block; color: var(--muted) }
+.buttons, .actions, .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px }
+.buttons { flex-shrink: 0 }
+footer {
+  padding: 13px 27px 15px; min-height: 64px; background: var(--panel); border-top: 1px solid var(--line);
+  display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; gap: 7px 12px;
+}
+.footer-status { color: var(--muted); max-height: 115px; overflow: auto; overflow-wrap: anywhere; white-space: pre-line }
+.footer-status.error { color: var(--danger) }
+progress { grid-column: 1 / -1; grid-row: 2; width: 100%; height: 8px; accent-color: var(--ring) }
+#findings { padding: 4px 14px; list-style: none }
+#findings li { padding: 8px 0; overflow-wrap: anywhere }
+#findings li + li { border-top: 1px solid var(--line) }
+#findings li[data-result="error"] strong { color: var(--danger) }
+dialog {
+  border: 1px solid var(--line); border-radius: var(--corner); color: var(--ink); background: var(--panel);
+  padding: 21px; width: min(500px, 92vw); box-shadow: 0 14px 65px #1124405c;
+}
+dialog::backdrop { background: #101b2a80 }
+dialog h2 { font-size: 20px }
+dialog p { color: var(--muted) }
+.dialog-actions { margin-top: 18px; flex-wrap: wrap }
+.choices { max-height: min(285px, 40vh); overflow: auto; border-block: 1px solid var(--line) }
+.choices label { display: flex; gap: 9px; padding: 6px 0 }
+@media (max-width: 850px) {
+  body { grid-template-columns: 155px minmax(0, 1fr) }
+  .content, footer { padding-inline: 18px }
+  .sidebar { padding-inline: 12px }
+}
+@media (forced-colors: active) {
+  nav button[aria-pressed="true"] { border-color: Highlight }
+}
