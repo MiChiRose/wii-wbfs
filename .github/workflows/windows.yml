@@ -3,13 +3,12 @@ name: Wii WBFS for Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main, windows-beta, 'release/windows-*']
+    branches: [main, windows-beta]
     paths:
       - 'windows/**'
       - '.github/workflows/windows.yml'
       - 'TileEngine.ts'
       - 'scripts/package*.json'
-      - 'scripts/wiigsc-usb.patch'
       - 'Assets/Consoles/**'
 
 permissions:
