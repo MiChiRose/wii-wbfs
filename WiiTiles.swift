@@ -38,6 +38,7 @@ final class WiiTileBuilder: WiiTileBuilding {
     private let forwarder: String
     private let key: String
     private let genericBanner: String
+    private let gameCubeTemplate: GameCubeBanner?
     private let storage: WiiTileStorage
     private var channelIDs: [String: String]
     private let preferences: UserDefaults
@@ -74,6 +75,7 @@ final class WiiTileBuilder: WiiTileBuilding {
             throw BatchIssue("Генератор стандартного баннера не загрузился.")
         }
         genericBanner = try Self.run(prepareBanner, in: context, arguments: [bannerWad.base64EncodedString(), key])
+        gameCubeTemplate = Data(base64Encoded: genericBanner).flatMap(GameCubeBanner.init(template:))
         self.preferences = preferences
         channelIDs = preferences.dictionary(forKey: "wiiTileIDs") as? [String: String] ?? [:]
         guard checkBanner.call(withArguments: [genericBanner, "Wii"])?.toBool() == true else {
@@ -83,8 +85,12 @@ final class WiiTileBuilder: WiiTileBuilding {
 
     func make(_ tile: WiiTile, gameBanner: Data?) throws -> (wad: Data, standardBanner: Bool) {
         // These discs have banners known to cause trouble when used as channel banners.
-        let useStandard = tile.gameCube || ["SBL", "SSQ"].contains(String(tile.id.prefix(3)))
-        let candidate = useStandard ? nil : gameBanner?.base64EncodedString()
+        let candidate: String?
+        if tile.gameCube {
+            candidate = gameBanner.flatMap { gameCubeTemplate?.make(from: $0)?.base64EncodedString() }
+        } else {
+            candidate = ["SBL", "SSQ"].contains(String(tile.id.prefix(3))) ? nil : gameBanner?.base64EncodedString()
+        }
         let banner = candidate.flatMap { encoded in
             checkBanner.call(withArguments: [encoded, tile.title])?.toBool() == true ? encoded : nil
         }
@@ -96,6 +102,33 @@ final class WiiTileBuilder: WiiTileBuilding {
             throw BatchIssue("Не удалось получить готовый WAD.")
         }
         return (wad, banner == nil)
+    }
+
+    /// Only replace the artwork of an existing shortcut with the same channel
+    /// title ID and launch code. The TMD identifies both without decrypting it.
+    static func sameShortcut(_ first: Data, _ second: Data) -> Bool {
+        func identity(_ data: Data) -> Data? {
+            func integer(_ offset: Int, _ count: Int) -> Int {
+                data[offset..<offset+count].reduce(0) { $0 << 8 | Int($1) }
+            }
+            guard data.count >= 32, integer(0, 4) == 32 else { return nil }
+            func aligned(_ bytes: Int) -> Int { (bytes + 63) / 64 * 64 }
+            let tmd = [0, 8, 12, 16].reduce(0) { $0 + aligned(integer($1, 4)) }
+            let length = integer(20, 4)
+            guard length >= 0x1e4, tmd + length <= data.count,
+                  integer(tmd, 4) == 0x10001, integer(tmd+0x18c, 4) == 0x10001 else { return nil }
+            let count = integer(tmd+0x1de, 2)
+            guard count == 2, 0x1e4 + count*36 <= length else { return nil }
+            for i in 0..<count {
+                let record = tmd + 0x1e4 + 36*i
+                if integer(record+4, 2) == 1 {
+                    return data.subdata(in: tmd+0x18c..<tmd+0x194) + data.subdata(in: record+16..<record+36)
+                }
+            }
+            return nil
+        }
+        guard let id = identity(first) else { return false }
+        return id == identity(second)
     }
 
     private static func run(_ function: JSValue, in context: JSContext, arguments: [String]) throws -> String {

@@ -40,6 +40,14 @@ fetch wiigsc-1.1.zip 1da88f26ae48afad0815c4399190d92a2941d44cada3566dd026749d766
     https://github.com/modmii/WiiGSC/releases/download/1.1/WiiGSC.zip
 fetch wit.tar.gz 670fd1920eb0390ecdc2553942df71f0ced43c63c8e83588a23705b569d25213 \
     https://wit.wiimm.de/download/wit-v3.05a-r8638-mac.tar.gz
+nod_version=v2.0.0-alpha.12
+nod_release="https://github.com/encounter/nod/releases/download/$nod_version"
+fetch nodtool-macos-arm64 524c0b27c0c4289e435df4474d288ea7e63d6a34814cc7c650231688dd1e53b4 \
+    "$nod_release/nodtool-macos-arm64"
+fetch nodtool-macos-x86_64 d1e7ba904c2e557fafbd3bf2d9b75a7901a2bf1568c0fb3a505fca0f30b0a833 \
+    "$nod_release/nodtool-macos-x86_64"
+fetch "nod-$nod_version.tar.gz" e696c90d37cbf9f1daf9edafca021c2a4006a9b9d7261af6f573f602522aa5cc \
+    "https://codeload.github.com/encounter/nod/tar.gz/refs/tags/$nod_version"
 
 tar -xzf "$downloads/x-channel-manager.tar.gz" --strip-components 1 -C "$channels"
 patch -s "$channels/src/lib/wad/modern-generator.ts" < scripts/wiigsc-usb.patch
@@ -53,12 +61,18 @@ resources="$app/Contents/Resources"
 tiles="$resources/Wii Tiles"
 notices="$resources/Source"
 wit_notes="$resources/Wiimms ISO Tools"
-mkdir -p "$macos" "$tiles" "$notices" "$wit_notes" "$resources/Console Art"
+nod_notes="$resources/nodtool"
+mkdir -p "$macos" "$tiles" "$notices" "$wit_notes" "$nod_notes" "$resources/Console Art"
 cp Assets/Consoles/*.png "$resources/Console Art/"
 cp Info.plist "$app/Contents/"
 cp "$wit/bin/wit" "$macos/wit"
 cp "$wit/gpl-2.0.txt" "$wit_notes/GPL-2.0.txt"
 cp "$wit/doc/wit-source.txt" "$wit_notes/Source.txt"
+lipo -create "$downloads/nodtool-macos-arm64" "$downloads/nodtool-macos-x86_64" -output "$macos/nodtool"
+chmod +x "$macos/nodtool"
+for license in LICENSE-MIT LICENSE-APACHE; do
+    tar -xOf "$downloads/nod-$nod_version.tar.gz" "nod-${nod_version#v}/$license" > "$nod_notes/$license"
+done
 cp "$channels/assets/wiigsc-v1.1/"{universal-base.wxd,USBLoaderGXForwarderSD.dol} "$tiles/"
 unzip -p "$downloads/wiigsc-1.1.zip" 'Loaders/USBLoaderGXForwarder.dol' > "$tiles/USBLoaderGXForwarder.dol"
 printf '%s  %s\n' ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671 \
@@ -69,7 +83,7 @@ cp "$downloads/x-channel-manager.tar.gz" "$notices/x-channel-manager-wii-source.
 cp "$node_deps/node_modules/aes-js/LICENSE.txt" "$notices/aes-js license.txt"
 cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
 tar -czf "$notices/Wii WBFS source.tar.gz" Info.plist Icon.swift WBFSApp.swift ConverterModel.swift \
-    Batch.swift RussianPatches.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md Assets docs scripts
+    Batch.swift GameCubeBanner.swift GameCubeMemoryCards.swift RussianPatches.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md Assets docs scripts
 
 NODE_PATH="$node_deps/node_modules" "$node_deps/node_modules/.bin/esbuild" TileEngine.ts \
     --bundle --platform=browser --format=iife --target=safari16 --minify --legal-comments=eof \
@@ -89,10 +103,11 @@ iconutil -c icns "$iconset" -o "$resources/WiiWBFSIcon.icns"
 for arch in arm64 x86_64; do
     swiftc -swift-version 6 -warnings-as-errors -O -target "${arch}-apple-macosx13.0" \
         -module-cache-path "$cache/SwiftModuleCache" \
-        Batch.swift RussianPatches.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
+        Batch.swift GameCubeBanner.swift GameCubeMemoryCards.swift RussianPatches.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
 done
 lipo -create "$stage/WiiWBFS-arm64" "$stage/WiiWBFS-x86_64" -output "$macos/WiiWBFS"
 codesign --force --sign - "$macos/wit"
+codesign --force --sign - "$macos/nodtool"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
