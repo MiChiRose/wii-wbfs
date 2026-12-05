@@ -160,6 +160,8 @@ struct BatchResult: Sendable {
     let bytes: Int64
     let tiles: WiiTileReport?
     var verification: GameDoctorReport? = nil
+    var memoryCardsCreated = 0
+    var memoryCardWarnings: [String] = []
     var skippedExisting = 0
 }
 
@@ -168,10 +170,28 @@ struct GameHeader {
     let title: String
     let gameCube: Bool
     let disc: UInt8
+    let rvzISOSize: Int64?
 
     init(file: URL) throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
+        if file.pathExtension.lowercased() == "rvz" {
+            // Dolphin's WIA/RVZ format stores the original disc header inside the second header.
+            let prefix = [UInt8](try handle.read(upToCount: 0x58) ?? Data())
+            guard prefix.count == 0x58, prefix.prefix(4).elementsEqual([0x52, 0x56, 0x5A, 0x01]),
+                  Insecure.SHA1.hash(data: Data(prefix[..<0x34])).elementsEqual(prefix[0x34..<0x48]),
+                  prefix[0x2C..<0x34].reduce(UInt64(0), { ($0 << 8) | UInt64($1) }) == (try handle.seekToEnd()) else {
+                throw BatchIssue("Повреждён или неполон заголовок RVZ в «\(file.lastPathComponent)».")
+            }
+            let length = prefix[0x24..<0x2C].reduce(UInt64(0), { ($0 << 8) | UInt64($1) })
+            guard (0x440...8_511_160_320).contains(length) else {
+                throw BatchIssue("Недопустимый размер образа RVZ в «\(file.lastPathComponent)».")
+            }
+            rvzISOSize = Int64(length)
+            try handle.seek(toOffset: 0x58)
+        } else {
+            rvzISOSize = nil
+        }
         let header = [UInt8](try handle.read(upToCount: 96) ?? Data())
         guard header.count == 96,
               let id = String(bytes: header.prefix(6), encoding: .ascii),
@@ -193,13 +213,16 @@ struct GameHeader {
 
 struct Batch {
     let tool: URL
+    let rvzTool: URL?
     let splitSize: String
     let fileLimit: Int64
     let cancellation: BatchCancellation
 
-    init(tool: URL, splitSize: String = "4000M", fileLimit: Int64 = 4_294_967_295,
+    init(tool: URL, rvzTool: URL? = Bundle.main.url(forAuxiliaryExecutable: "nodtool"),
+         splitSize: String = "4000M", fileLimit: Int64 = 4_294_967_295,
          cancellation: BatchCancellation = BatchCancellation()) {
         self.tool = tool
+        self.rvzTool = rvzTool
         self.splitSize = splitSize
         self.fileLimit = fileLimit
         self.cancellation = cancellation
@@ -381,7 +404,7 @@ struct Batch {
             try cancellation.check()
             let name = inputFile.lastPathComponent
             switch inputFile.pathExtension.lowercased() {
-            case "iso":
+            case "iso", "rvz":
                 let header = try GameHeader(file: inputFile)
                 let title = gameName(inputFile, id: header.id, fallback: header.title)
                 if header.gameCube {
@@ -482,13 +505,14 @@ struct Batch {
         }
         let writtenGames = converted + copiedWii + gameCube
         guard writtenGames > 0 || !skippedGames.isEmpty else {
-            throw BatchIssue("В выбранной папке нет игр .iso или .wbfs.")
+            throw BatchIssue("В выбранной папке нет игр .iso, .wbfs или .rvz.")
         }
 
         let indexURL = try sync ? checkedDestination(Self.syncPath, in: parent) : nil
         let oldIndex = try indexURL.map { try loadSyncIndex(at: $0) } ?? [:]
         let missing = sync || mergeTarget != nil
             ? tiles.filter { card.tiles[tileStorage]?[$0.id] == nil && !sourceTiles.contains($0.id) } : tiles
+        let memoryCards = try sync ? planMemoryCards(folders: cubeIDByFolder, root: parent) : []
         var conversionDigests: [String: String] = [:]
         var reusableConversions = Set<String>()
         if sync {
@@ -516,12 +540,16 @@ struct Batch {
                     cost = try zip(payload, names).reduce(Int64(0)) { total, entry in
                         let (file, name) = entry
                         let target = try checkedDestination(item.folder + [name], in: parent)
+                        if file.pathExtension.lowercased() == "rvz", let length = try GameHeader(file: file).rvzISOSize {
+                            return total + (try matchingDecodedImage(file, at: target, length: length) ? 0 : allocatedSize(length))
+                        }
                         return total + (try equalFiles(file, target) ? 0 : allocatedSize(try size(file)))
                     }
                 case .copyOther: cost = 0
                 }
                 if let id, knownIDs.contains(id) { costs[id, default: 0] += cost } else { overhead += cost }
             }
+            for card in memoryCards { costs[card.id, default: 0] += card.requiredSpace }
             try checkCardCapacity(tiles, costs: costs, additional: overhead, root: parent, limit: cardCapacity,
                                   selected: selectedGames, generatedTiles: syncTileBuilder != nil || tileBuilder != nil ? missing : [])
             if let selectedGames {
@@ -577,7 +605,9 @@ struct Batch {
                     guard !files.fileExists(atPath: output.path) else {
                         throw BatchIssue("Файл назначения уже существует.")
                     }
-                    _ = try invoke(["COPY", "--wbfs", "--esc=", "--split-size", splitSize, inputFile.path, output.path])
+                    try withDecodedImage(inputFile) { image in
+                        _ = try invoke(["COPY", "--wbfs", "--esc=", "--split-size", splitSize, image.path, output.path])
+                    }
                     guard try imageID(output) == id else {
                         throw BatchIssue("Код игры в копии не совпадает с исходным.")
                     }
@@ -589,6 +619,9 @@ struct Batch {
                             throw BatchIssue("Размер выходной части не подходит для FAT32.")
                         }
                         bytes += length
+                    }
+                    if inputFile.pathExtension.lowercased() == "rvz", !verifyPrepared {
+                        try verifyWiiData(output)
                     }
                     if let sourceDigest, let destination {
                         let expected = Set(parts.map(\.lastPathComponent))
@@ -606,6 +639,21 @@ struct Batch {
                     var copied = false
                     for (source, name) in zip(payload, names) {
                         try cancellation.check()
+                        let target = folder.appendingPathComponent(name)
+                        if source.pathExtension.lowercased() == "rvz" {
+                            let header = try GameHeader(file: source)
+                            guard let length = header.rvzISOSize, header.gameCube, length <= fileLimit else {
+                                throw BatchIssue("Размер распакованного образа GameCube не подходит для FAT32.")
+                            }
+                            if sync {
+                                let installed = try checkedDestination(item.folder + [name], in: parent)
+                                if try matchingDecodedImage(source, at: installed, length: length) { continue }
+                            }
+                            try decodeRVZ(source, to: target, header: header)
+                            bytes += length
+                            copied = true
+                            continue
+                        }
                         let length = try size(source)
                         guard length <= fileLimit else {
                             throw BatchIssue("Образ GameCube превышает лимит размера файла FAT32.")
@@ -614,7 +662,6 @@ struct Batch {
                             let target = try checkedDestination(item.folder + [name], in: parent)
                             if try equalFiles(source, target) { continue }
                         }
-                        let target = folder.appendingPathComponent(name)
                         if sync { try copyCardFile(source, to: target, size: length) }
                         else { try files.copyItem(at: source, to: target) }
                         bytes += length
@@ -659,10 +706,10 @@ struct Batch {
         var tileReport: WiiTileReport?
         if let builder, !missingTiles.isEmpty {
             let entries = missingTiles.map { tile in
-                let path = "wbfs/\(tile.folderName)/\(tile.id).wbfs"
+                let path = tile.gameCube ? "games/\(tile.folderName)/game.iso" : "wbfs/\(tile.folderName)/\(tile.id).wbfs"
                 let written = staging.appendingPathComponent(path)
                 let disc: URL
-                if sync, let ready = sourceWii.first(where: { $0.value == tile.id })?.key {
+                if sync, !tile.gameCube, let ready = sourceWii.first(where: { $0.value == tile.id })?.key {
                     disc = ready
                 } else if sync && !files.fileExists(atPath: written.path) {
                     disc = parent.appendingPathComponent(path)
@@ -681,13 +728,15 @@ struct Batch {
         progress(BatchProgress(total: total, completed: total, activity: sync ? "Обновляю карту" : "Сохраняю готовую папку"))
         try cancellation.check()
         if sync {
+            let saves = try installMemoryCards(memoryCards, selected: selectedGames, staging: staging, progress: progress)
+            writtenBytes += saves.bytes
             writtenBytes += try publishPrepared(from: staging, to: parent,
                                                 retainStaging: { retainStaging = true })
             builder?.saveChannelIDs()
             let report = WiiTileReport(installedFiles: syncTiles + (tileReport?.installedFiles ?? 0),
                                        standardBanners: tileReport?.standardBanners ?? 0, errors: tileReport?.errors ?? [])
             return BatchResult(folder: parent, converted: syncConverted, copiedWii: syncWii, gameCube: syncCube,
-                               other: 0, bytes: writtenBytes, tiles: report)
+                               other: 0, bytes: writtenBytes, tiles: report, memoryCardsCreated: saves.count, memoryCardWarnings: saves.warnings)
         }
         try cancellation.check()
         let target: URL
@@ -929,9 +978,12 @@ struct Batch {
             choices.append(tile)
             guard createsTiles else { continue }
             let tileFilename = name + ".wad"
-            if knownTileIDs.contains(id) || knownTileNames.contains(tileFilename.lowercased()) { continue }
+            // In explicit tile-only mode refresh the matching GameCube shortcut in place.
+            // Other files and shortcuts with a custom filename remain user-owned.
+            let refresh = mode == .tilesOnly && gameCube && knownTileNames.contains(tileFilename.lowercased())
+            if !refresh && (knownTileIDs.contains(id) || knownTileNames.contains(tileFilename.lowercased())) { continue }
             let destination = try checkedDestination(tileStorage.path + [tileFilename], in: parent)
-            if files.fileExists(atPath: destination.path) { continue }
+            if !refresh && files.fileExists(atPath: destination.path) { continue }
             entries.append(TileInput(tile: tile, disc: file.url))
         }
 
@@ -943,9 +995,12 @@ struct Batch {
             }
         }
 
+        let discNames = Dictionary(uniqueKeysWithValues: cubeFirst.map { ($0.path[1], $0.path[2]) })
+        let memoryCards = try mode == .transfer ? planMemoryCards(folders: cubeIDs, discNames: discNames, root: parent) : []
         let transferFiles = mode == .transfer ? wii + cube + existingTiles : []
         let knownIDs = Set(choices.map(\.id))
         var toCopy: [ReadyFile] = []
+        var replaceableTiles = Set<[String]>()
         var costs: [String: Int64] = [:]
         var overhead: Int64 = 0
         if mode == .transfer {
@@ -964,7 +1019,15 @@ struct Batch {
                     [root] + file.path.dropFirst()
                 }
                 let canonical = ReadyFile(url: file.url, path: path)
-                guard try needsCopy(canonical, to: parent) else { continue }
+                let target = try checkedDestination(path, in: parent)
+                if root == "wad", let id, cubeIDs.values.contains(id),
+                   files.fileExists(atPath: target.path), try !equalFiles(file.url, target),
+                   length <= 32 * 1024 * 1024, try size(target) <= 32 * 1024 * 1024,
+                   try WiiTileBuilder.sameShortcut(Data(contentsOf: target), Data(contentsOf: file.url)) {
+                    replaceableTiles.insert(path)
+                } else if try !needsCopy(canonical, to: parent) {
+                    continue
+                }
                 if let id {
                     costs[id, default: 0] += allocatedSize(length)
                     if selectedGames?.contains(id) ?? true { toCopy.append(canonical) }
@@ -973,6 +1036,7 @@ struct Batch {
                     toCopy.append(canonical)
                 }
             }
+            for card in memoryCards { costs[card.id, default: 0] += card.requiredSpace }
             try checkCardCapacity(choices, costs: costs, additional: overhead, root: parent,
                                   limit: cardCapacity, selected: selectedGames, generatedTiles: entries.map(\.tile))
         }
@@ -1008,7 +1072,7 @@ struct Batch {
             }
             let name = group.last ?? file.url.lastPathComponent
             progress(BatchProgress(total: total, completed: completed - 1, activity: "Сохраняю \(name) на накопителе"))
-            bytes += try publishPrepared(from: transaction, to: parent, gameFolder: folder,
+            bytes += try publishPrepared(from: transaction, to: parent, updating: replaceableTiles.contains(file.path), gameFolder: folder,
                                          retainStaging: { retainStaging = true })
             switch group.first {
             case "wbfs": copiedWii += 1
@@ -1017,11 +1081,14 @@ struct Batch {
             }
         }
 
+        let saves = try installMemoryCards(memoryCards, selected: selectedGames, staging: staging, progress: progress)
+        bytes += saves.bytes
         var tileReport: WiiTileReport?
         if let builder, !entries.isEmpty {
             let generated = try makeTiles(entries, in: staging, builder: builder, storage: tileStorage,
                                           completed: toCopy.count, total: total, progress: progress,
-                                          errorName: "Ошибки плиток \(UUID().uuidString.prefix(8)).txt")
+                                          errorName: "Ошибки плиток \(UUID().uuidString.prefix(8)).txt",
+                                          refreshing: mode == .tilesOnly ? parent : nil)
             let report = generated.report
             tileReport = WiiTileReport(installedFiles: copiedTiles + report.installedFiles,
                                        standardBanners: report.standardBanners, errors: report.errors)
@@ -1031,12 +1098,33 @@ struct Batch {
         }
 
         progress(BatchProgress(total: total, completed: total, activity: "Сохраняю результат"))
-        try publishPrepared(from: staging, to: parent, retainStaging: { retainStaging = true })
+        try publishPrepared(from: staging, to: parent, updating: mode == .tilesOnly, retainStaging: { retainStaging = true })
         builder?.saveChannelIDs()
         let tileFolder = tileStorage.path.reduce(parent) { $0.appendingPathComponent($1, isDirectory: true) }
         let resultFolder = mode == .tilesOnly && files.fileExists(atPath: tileFolder.path) ? tileFolder : parent
         return BatchResult(folder: resultFolder, converted: 0, copiedWii: copiedWii, gameCube: copiedCube,
-                           other: 0, bytes: bytes, tiles: tileReport)
+                           other: 0, bytes: bytes, tiles: tileReport, memoryCardsCreated: saves.count, memoryCardWarnings: saves.warnings)
+    }
+
+    private func installMemoryCards(_ cards: [GameCubeMemoryCard], selected: Set<String>?, staging: URL,
+                                    progress: (BatchProgress) -> Void) throws -> (count: Int, bytes: Int64, warnings: [String]) {
+        var warnings: [String] = []
+        var count = 0
+        var bytes: Int64 = 0
+        let active = cards.filter { selected?.contains($0.id) ?? true }
+        for (index, card) in active.enumerated() {
+            try cancellation.check()
+            progress(BatchProgress(total: active.count, completed: index, activity: "Карта памяти GameCube · " + card.id))
+            if card.existingSize > 0 {
+                do { _ = try GameCubeMemoryCard.inspect(card.target) }
+                catch { warnings.append(BatchIssue.explain(error)) }
+                continue
+            }
+            let written = try card.install(in: staging)
+            if written > 0 { count += 1 }
+            bytes += written
+        }
+        return (count, bytes, warnings)
     }
 
     private func transferGroup(_ file: ReadyFile) -> [String] {
@@ -1059,16 +1147,22 @@ struct Batch {
         }
         let writer = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? writer.close() }
+        var copiedHash = SHA256()
         var written: Int64 = 0
         while let data = try reader.read(upToCount: 4 * 1024 * 1024), !data.isEmpty {
             try cancellation.check()
             written += Int64(data.count)
             guard written <= size else { throw cardSourceChanged(source) }
+            copiedHash.update(data: data)
             try writer.write(contentsOf: data)
         }
         guard written == size else { throw cardSourceChanged(source) }
         try writer.synchronize()
         try writer.close()
+        let expected = copiedHash.finalize().map { String(format: "%02x", $0) }.joined()
+        guard try digest(target) == expected else {
+            throw BatchIssue("Ошибка проверки записи «\(source.lastPathComponent)». Повтори перенос.")
+        }
     }
 
     private func cardSourceChanged(_ source: URL) -> BatchIssue {
@@ -1078,7 +1172,7 @@ struct Batch {
     private func makeTiles(
         _ entries: [TileInput], in staging: URL, builder: any WiiTileBuilding,
         storage: WiiTileStorage, completed: Int, total: Int, progress: (BatchProgress) -> Void,
-        errorName: String = "Ошибки плиток.txt"
+        errorName: String = "Ошибки плиток.txt", refreshing root: URL? = nil
     ) throws -> (report: WiiTileReport, bytes: Int64) {
         let folder = storage.path.reduce(staging) { $0.appendingPathComponent($1, isDirectory: true) }
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1091,11 +1185,20 @@ struct Batch {
             let tile = entry.tile
             progress(BatchProgress(total: total, completed: completed + index, activity: "Плитка для \(tile.title)"))
             do {
-                let banner = tile.gameCube ? nil : try? extractBanner(from: entry.disc, in: staging)
+                let banner = try? extractBanner(from: entry.disc, in: staging)
                 try cancellation.check()
                 let result = try builder.make(tile, gameBanner: banner)
                 try cancellation.check()
                 let target = folder.appendingPathComponent(tile.folderName + ".wad")
+                if let root, tile.gameCube {
+                    let existing = try checkedDestination(storage.path + [target.lastPathComponent], in: root)
+                    if files.fileExists(atPath: existing.path) {
+                        guard !result.standardBanner, try size(existing) <= 32 * 1024 * 1024,
+                              try WiiTileBuilder.sameShortcut(Data(contentsOf: existing), result.wad) else {
+                            throw BatchIssue("Старая плитка сохранена. Проверь картинку игры, код канала и выбор SD или USB.")
+                        }
+                    }
+                }
                 guard !files.fileExists(atPath: target.path) else {
                     throw BatchIssue("WAD с таким именем уже есть среди исходных файлов.")
                 }
@@ -1116,7 +1219,7 @@ struct Batch {
         return (WiiTileReport(installedFiles: succeeded, standardBanners: standard, errors: problems), bytes)
     }
 
-    private func checkedDestination(_ path: [String], in root: URL) throws -> URL {
+    func checkedDestination(_ path: [String], in root: URL) throws -> URL {
         var current = root
         for (index, component) in path.enumerated() {
             current.appendPathComponent(component)
@@ -1299,6 +1402,11 @@ struct Batch {
         var notes: [String] = []
         let ext = image.pathExtension.lowercased()
         do {
+            if ext == "rvz" {
+                return try withDecodedImage(image) { decoded in
+                    try diagnoseImage(decoded, file: file, siblings: [])
+                }
+            }
             if partNumber(image) != nil {
                 throw BatchIssue("Отсутствует основной файл .wbfs. Все части должны лежать рядом.")
             }
@@ -1307,7 +1415,7 @@ struct Batch {
                     throw BatchIssue("Проверь расширение файла. Для образа Wii ожидается .wbfs.")
                 }
                 return GameDoctorFinding(title: title, file: file, outcome: .skipped,
-                                         checks: "Формат \(ext.uppercased()) пропущен. Для проверки нужен ISO, WBFS или GameCube GCM.",
+                                         checks: "Формат \(ext.uppercased()) пропущен. Для проверки нужен ISO, WBFS, RVZ или GameCube GCM.",
                                          notes: [])
             }
             if image.lastPathComponent.lowercased().hasSuffix(".nkit.iso") {
@@ -1332,10 +1440,29 @@ struct Batch {
                 notes = doctorNotes(id: header.id)
                 if header.gameCube {
                     try verifyGameCube(image)
+                    var cardCheck = ""
+                    let folder = image.deletingLastPathComponent().deletingLastPathComponent()
+                    if folder.lastPathComponent.lowercased() == "games" {
+                        let volume = folder.deletingLastPathComponent()
+                        let saves = volume.appendingPathComponent("saves")
+                        if files.fileExists(atPath: saves.path) {
+                            do {
+                                let name = String(header.id.prefix(4)) + ".raw"
+                                let raw = try checkedDestination(["saves", name], in: volume)
+                                if files.fileExists(atPath: raw.path) {
+                                    cardCheck = " " + (try GameCubeMemoryCard.inspect(raw))
+                                } else {
+                                    notes.append("Индивидуальная карта \(name) отсутствует. Для отдельной карты выбери Individual в USB Loader GX.")
+                                }
+                            } catch {
+                                return GameDoctorFinding(title: title, file: file, outcome: .failed, checks: "Образ прочитан. " + BatchIssue.explain(error), notes: notes)
+                            }
+                        }
+                    }
                     if ext == "gcm" {
                         notes.append("Nintendont читает GCM. Для переноса через это приложение используй расширение .iso.")
                     }
-                    checks = "GameCube · Nintendont. Структура диска в порядке, файл прочитан целиком."
+                    checks = "GameCube · Nintendont. Структура диска в порядке, файл прочитан целиком." + cardCheck
                 } else {
                     guard ext == "iso" else { throw BatchIssue("Образы Wii должны иметь расширение .iso или .wbfs.") }
                     if try size(image) > fileLimit {
@@ -1583,7 +1710,7 @@ struct Batch {
 
     private func displayTitle(of image: URL, id: String, fallback: String) -> String {
         if let title = Self.familiarTitles[id] { return title }
-        let info = try? invoke(["LIST", "--sections", "--no-header", image.path])
+        let info = image.pathExtension.lowercased() == "rvz" ? nil : try? invoke(["LIST", "--sections", "--no-header", image.path])
         let embeddedName = info?.split(whereSeparator: \.isNewline).first { $0.hasPrefix("name=") }
             .map { String($0.dropFirst(5)) }
         var title = embeddedName ?? fallback
@@ -1614,15 +1741,49 @@ struct Batch {
     }
 
     private func estimatedWBFSSize(_ image: URL) throws -> Int64 {
-        let output = try invoke(["ISOSIZE", "-ll", "--no-header", "--unit", "BYTES", image.path])
-        for line in output.split(whereSeparator: \.isNewline) {
-            let columns = line.split(whereSeparator: \.isWhitespace)
-            if columns.count >= 5, let bytes = Int64(columns[2]), bytes > 0 {
-                return allocatedSize(bytes)
+        try withDecodedImage(image) { decoded in
+            let output = try invoke(["ISOSIZE", "-ll", "--no-header", "--unit", "BYTES", decoded.path])
+            for line in output.split(whereSeparator: \.isNewline) {
+                let columns = line.split(whereSeparator: \.isWhitespace)
+                if columns.count >= 5, let bytes = Int64(columns[2]), bytes > 0 {
+                    return allocatedSize(bytes)
+                }
             }
+            // When WIT cannot estimate, reserve the decoded size plus room for the WBFS header.
+            return allocatedSize(try size(decoded) + 4 * 1024 * 1024)
         }
-        // When WIT cannot estimate, retain the input size and reserve room for the WBFS header.
-        return allocatedSize(try size(image) + 4 * 1024 * 1024)
+    }
+
+    private func withDecodedImage<Result>(_ image: URL, _ use: (URL) throws -> Result) throws -> Result {
+        guard image.pathExtension.lowercased() == "rvz" else { return try use(image) }
+        let header = try GameHeader(file: image)
+        let temporary = files.temporaryDirectory.appendingPathComponent("wii-wbfs-rvz-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: temporary, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: temporary) }
+        let decoded = temporary.appendingPathComponent("\(image.deletingPathExtension().lastPathComponent).iso")
+        try decodeRVZ(image, to: decoded, header: header)
+        return try use(decoded)
+    }
+
+    private func matchingDecodedImage(_ image: URL, at target: URL, length: Int64) throws -> Bool {
+        guard files.fileExists(atPath: target.path), try size(target) == length else { return false }
+        return try withDecodedImage(image) { try equalFiles($0, target) }
+    }
+
+    private func decodeRVZ(_ image: URL, to output: URL, header: GameHeader) throws {
+        guard let length = header.rvzISOSize, let rvzTool, files.isExecutableFile(atPath: rvzTool.path) else {
+            throw BatchIssue("В приложении отсутствует конвертер RVZ. Установи полную сборку Wii WBFS.")
+        }
+        var arguments = ["convert"]
+        if !header.gameCube { arguments.append("--encrypt") }
+        arguments += [image.path, output.path]
+        _ = try invoke(arguments, executable: rvzTool)
+        let decoded = try GameHeader(file: output)
+        guard decoded.id == header.id, decoded.gameCube == header.gameCube, decoded.disc == header.disc,
+              try size(output) == length else {
+            throw BatchIssue("Распакованный образ не совпадает с заголовком RVZ.")
+        }
     }
 
     private func checkCardCapacity(

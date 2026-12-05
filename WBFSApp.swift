@@ -530,10 +530,10 @@ struct ConverterView: View {
 
     private var modeDescription: String {
         switch model.mode {
-        case .prepare: "Преобразует образы и собирает отдельную папку."
+        case .prepare: "Принимает ISO, WBFS и RVZ и собирает готовые игры в отдельную папку."
         case .tilesOnly: "Добавляет WAD в wad/\(model.tileStorage.folderName) внутри готовой папки. Образы остаются на месте."
         case .transfer: "Копирует готовые игры и WAD в корень выбранного накопителя."
-        case .sync: "Принимает ISO и WBFS, добавляет новые игры и обновляет изменившиеся файлы на карте."
+        case .sync: "Принимает ISO, WBFS и RVZ, добавляет новые игры и обновляет изменившиеся файлы на карте."
         case .doctor: "Можно проверить отдельный образ, готовую папку или всю SD-карту."
         case .localize: "Поддерживается Skyward Sword для Wii в версиях PAL и NTSC-U."
         }
@@ -869,9 +869,20 @@ struct ConverterView: View {
                 case .sync: "Преобразовано: \(result.converted) · Скопировано: \(copies) · Плиток: \(tiles)"
                 case .doctor, .localize: ""
                 }
-                Text(summary)
+                Text(summary + (result.memoryCardsCreated > 0 ? " · Карт памяти: \(result.memoryCardsCreated)" : ""))
                     .font(.system(size: 12))
                     .foregroundStyle(palette.muted)
+                if !result.memoryCardWarnings.isEmpty {
+                    Text(result.memoryCardWarnings.joined(separator: "\n"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.warning)
+                        .textSelection(.enabled)
+                }
+                if let tiles = result.tiles, tiles.standardBanners > 0 {
+                    Text("Плиток со стандартной картинкой загрузчика: \(tiles.standardBanners)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.muted)
+                }
                 if let tiles = result.tiles, !tiles.errors.isEmpty {
                     statusLine("exclamationmark.circle", "Ошибок плиток: \(tiles.errors.count). Отчёт в папке WAD.", tint: palette.warning)
                 }
