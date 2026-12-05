@@ -71,7 +71,7 @@ async function buildRelease() {
     const app = path.join(stage, 'Wii WBFS');
     for (const folder of [channels, vendor, app]) await fs.mkdir(folder, { recursive: true });
     run(tar, ['-xf', engineSource, '-C', channels, '--strip-components', '1']);
-    run('git', ['apply', '--unidiff-zero', '-p0', '--directory=build/vendor/x-channel-manager-wii-main/src/lib/wad',
+    run('git', ['-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '-p0', '--directory=build/vendor/x-channel-manager-wii-main/src/lib/wad',
       'scripts/wiigsc-usb.patch'], { cwd: root });
     run(tar, ['-xf', gxArchive, '-C', stage, 'Loaders/USBLoaderGXForwarder.dol']);
     run(tar, ['-xf', witZip, '-C', stage]);
