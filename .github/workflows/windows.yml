@@ -1,0 +1,33 @@
+name: Wii WBFS for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, windows-beta]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+      - 'TileEngine.ts'
+      - 'scripts/package*.json'
+      - 'Assets/Consoles/**'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build and test Windows x64
+        run: node windows/build.cjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wii-wbfs-windows-x64
+          path: dist/windows/
+          if-no-files-found: error
+          compression-level: 0
