@@ -96,33 +96,135 @@ const units = bytes => new Intl.NumberFormat('ru', {
 }).format(bytes / (bytes >= 1e9 ? 1e9 : 1e6));
 
 function chooseGames(result, previous) {
-  const checked = new Set(result.games.map(game => game.id));
-  const wrapper = showPrompt('На карте не хватает места', `Свободно ${units(result.available)}. Сними галочки с игр, которые оставишь на потом.`, [
+  const checked = new Set(result.games.filter(game => !game.differentImage).map(game => game.id));
+  const wrapper = showPrompt(result.overCapacity ? 'На карте не хватает места' : 'Игры для переноса', `Свободно ${units(result.available)}. Отметь игры, которые хочешь перенести.`, [
     { label: 'Отмена' }, { label: 'Далее', primary: true, run: () => run({ ...previous, selected: [...checked] }) }
   ]);
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.placeholder = 'Поиск по названию, ID или консоли';
+  search.setAttribute('aria-label', search.placeholder);
+  const controls = document.createElement('div');
+  controls.className = 'choice-tools';
+  const status = document.createElement('select');
+  status.setAttribute('aria-label', 'Статус переноса');
+  for (const [value, label] of [['all', 'Все игры'], ['pending', 'К записи'], ['ready', 'Уже на карте'], ['different', 'Другой образ']]) {
+    status.add(new Option(label, value));
+  }
+  controls.append(status);
+  const coverOption = document.createElement('label');
+  const covers = document.createElement('input');
+  covers.type = 'checkbox';
+  coverOption.append(covers, ' Названия и обложки GameTDB');
   const list = document.createElement('div');
   list.className = 'choices';
+  covers.addEventListener('change', async () => {
+    for (const row of list.children) {
+      const existing = row.querySelector('img');
+      if (!covers.checked) {
+        existing?.remove();
+        continue;
+      }
+      const image = document.createElement('img');
+      image.alt = '';
+      image.width = 36;
+      image.height = 50;
+      image.loading = 'lazy';
+      image.referrerPolicy = 'no-referrer';
+      const id = row.querySelector('input').value.split(':')[1];
+      const region = { E: 'US', J: 'JA' }[id[3]] || 'EN';
+      image.addEventListener('error', () => image.remove(), { once: true });
+      image.src = `https://art.gametdb.com/wii/cover/${region}/${id}.png`;
+      row.querySelector('input').after(image);
+    }
+    const titles = covers.checked ? await window.wii.gameTitles().catch(() => ({})) : {};
+    for (const row of list.children) {
+      const label = row.querySelector('.game-title');
+      const id = row.querySelector('input').value.split(':')[1];
+      label.textContent = (covers.checked && titles[id]) || label.dataset.original;
+    }
+    filterGames();
+  });
   const message = document.createElement('p');
   message.setAttribute('role', 'status');
+  const fit = document.createElement('button');
+  fit.textContent = 'Подобрать по месту';
+  fit.addEventListener('click', () => {
+    let remaining = result.available;
+    for (const game of [...result.games].sort((a, b) => a.bytes - b.bytes || a.id.localeCompare(b.id))) {
+      if (!checked.has(game.id)) continue;
+      if (game.bytes <= remaining) remaining -= game.bytes;
+      else checked.delete(game.id);
+    }
+    for (const input of list.querySelectorAll('input')) input.checked = checked.has(input.value);
+    update();
+  });
   function update() {
     const needed = result.games.filter(game => checked.has(game.id)).reduce((total, game) => total + game.bytes, 0);
-    message.textContent = `Выбрано ${units(needed)} из ${units(result.available)}.`;
+    message.textContent = `Выбрано игр: ${checked.size} · ${units(needed)} из ${units(result.available)}.`;
+    fit.hidden = needed <= result.available;
+    if (!fit.hidden) message.textContent += ` Сними игры ещё на ${units(needed - result.available)}.`;
     wrapper.buttons[1].disabled = !checked.size || needed > result.available;
   }
   for (const game of result.games) {
     const row = document.createElement('label');
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
-    checkbox.checked = true;
+    checkbox.checked = checked.has(game.id);
+    checkbox.disabled = game.differentImage;
+    row.dataset.status = game.differentImage ? 'different' : (game.bytes ? 'pending' : 'ready');
     checkbox.addEventListener('change', () => {
       if (checkbox.checked) checked.add(game.id);
       else checked.delete(game.id);
       update();
     });
-    row.append(checkbox, `${game.title} · ${game.bytes ? units(game.bytes) : 'Уже на карте'}`);
+    const [kind, id] = game.id.split(':');
+    const title = document.createElement('span');
+    title.className = 'game-title';
+    title.dataset.original = game.title;
+    title.textContent = game.title;
+    const detail = game.differentImage ? 'Другой образ' : (game.bytes ? units(game.bytes) : 'Уже на карте');
+    row.append(checkbox, title, ` · ${kind === 'gc' ? 'GameCube' : 'Wii'} · ${id} · ${detail}`);
+    checkbox.value = game.id;
     list.append(row);
   }
-  wrapper.content.append(list, message);
+  const empty = document.createElement('p');
+  empty.textContent = 'По этому запросу игр нет';
+  function filterGames() {
+    const query = search.value.trim().toLocaleLowerCase('ru');
+    for (const row of list.children) {
+      const text = row.textContent + ' ' + row.querySelector('.game-title').dataset.original;
+      row.hidden = (status.value !== 'all' && row.dataset.status !== status.value) || !text.toLocaleLowerCase('ru').includes(query);
+    }
+    empty.hidden = Boolean(list.querySelector('label:not([hidden])'));
+  }
+  search.addEventListener('input', filterGames);
+  status.addEventListener('change', filterGames);
+  for (const [label, select] of [['Выбрать показанные', true], ['Снять показанные', false]]) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      for (const row of list.children) {
+        if (row.hidden) continue;
+        const checkbox = row.querySelector('input');
+        if (checkbox.disabled) continue;
+        checkbox.checked = select;
+        if (select) checked.add(checkbox.value);
+        else checked.delete(checkbox.value);
+      }
+      update();
+    });
+    controls.append(button);
+  }
+  controls.append(coverOption);
+  wrapper.content.append(search, controls, list, empty);
+  if (result.games.some(game => game.differentImage)) {
+    const hint = document.createElement('p');
+    hint.textContent = 'Игры с пометкой «Другой образ» можно заменить через «Обновить SD».';
+    wrapper.content.append(hint);
+  }
+  wrapper.content.append(message, fit);
+  filterGames();
   update();
 }
 
@@ -218,6 +320,7 @@ get('show-result').addEventListener('click', async () => {
   const error = await window.wii.showResult();
   if (error) setStatus(error, true);
 });
+get('open-library').addEventListener('click', () => window.wii.openLibrary());
 get('help').addEventListener('click', showHelp);
 function showHelp() {
   const wrapper = showPrompt('Быстрый старт', 'Выбери один из режимов в верхней панели.', [{ label: 'Понятно', primary: true }]);

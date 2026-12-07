@@ -11,6 +11,21 @@ const { createTileBuilder, readKey } = require('./tiles.cjs');
 const RESOURCES = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../build/windows-dev');
 const WIT = path.join(RESOURCES, 'wit', process.platform === 'win32' ? 'wit.exe' : 'wit');
 const TILES = path.join(RESOURCES, 'Wii Tiles');
+const titlesURL = 'https://www.gametdb.com/titles.txt?LANG=RU';
+let titleRequest;
+async function gameTitles() {
+  const response = await fetch(titlesURL, { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error('GameTDB недоступен.');
+  const text = await response.text();
+  const names = {};
+  for (const line of text.split(/\r?\n/)) {
+    const entry = /^([A-Z0-9]{6}) = (.{1,240})$/.exec(line);
+    if (entry && entry[1] !== 'TITLES') names[entry[1]] = entry[2];
+  }
+  if (!Object.keys(names).length) throw new Error('GameTDB вернул пустой каталог.');
+  return names;
+}
+
 const renderer = pathToFileURL(path.join(__dirname, 'index.html')).href;
 const state = { source: null, destination: null, key: null };
 let lastResult = null;
@@ -50,6 +65,18 @@ function setupHandlers(window) {
     });
   }
 
+  let library;
+  handle('open-library', () => {
+    if (active || library) return;
+    library = require('./desk/electron.cjs').libraryWindow(window, {
+      home: path.join(app.getPath('userData'),'Library'), wit: WIT, tiles: TILES
+    });
+    library.once('closed', () => { library = null; });
+  });
+  handle('game-titles', async () => {
+    titleRequest ??= gameTitles().catch(() => { titleRequest = null; return {}; });
+    return titleRequest;
+  });
   handle('state', () => ({ ...state }));
   handle('pick', async (field, file = false) => {
     if (active || !['source', 'destination', 'key'].includes(field)) return { ...state };
@@ -79,7 +106,7 @@ function setupHandlers(window) {
   });
 
   handle('run', async options => {
-    if (active) return { status: 'error', message: 'Дождись окончания операции.' };
+    if (library || active) return { status: 'error', message: 'Дождись окончания операции.' };
     const { mode, choice, selected } = options ?? {};
     const request = {
       ...state, mode, storage: options?.storage === 'usb' ? 'usb' : 'sd',
@@ -98,7 +125,7 @@ function setupHandlers(window) {
     const wit = createWit(WIT, signal);
     try {
       const result = await runLibrary(request, {
-        wit, signal,
+        wit, signal, nodtool: path.join(RESOURCES, 'wit', 'nodtool.exe'),
         progress: (done, total, label) => window.webContents.send('progress', { done, total, label }),
         makeTileBuilder: (key, root, source, storage) =>
           createTileBuilder({ key, root, source, assets: TILES, storage, preferences, wit, signal })

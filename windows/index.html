@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https://art.gametdb.com; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wii WBFS</title>
   <link rel="stylesheet" href="ui.css">
@@ -12,6 +12,7 @@
   <aside class="sidebar">
     <div class="identity"><img id="brand-art" src="media/wii.png" alt=""><span>Wii WBFS</span></div>
     <p>Игры Wii и GameCube</p>
+    <button id="open-library">Моя Wii</button>
     <div class="sidebar-bottom">
       <label for="theme">Оформление</label>
       <select id="theme">

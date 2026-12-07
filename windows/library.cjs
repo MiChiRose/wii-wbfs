@@ -5,7 +5,7 @@ const { createReadStream, createWriteStream, constants } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const path = require('node:path');
-const { FAT32_LIMIT, check, describe, diagnose, extension, imageEntries, partNumber, stem, verify } = require('./images.cjs');
+const { FAT32_LIMIT, check, describe, diagnose, extension, imageEntries, partNumber, stem, verify, withISO } = require('./images.cjs');
 
 const { shortcutIdentity } = require('./tiles.cjs');
 const tileFolder = storage => storage === 'usb' ? 'Wii Game Tiles USB' : 'Wii Game Tiles';
@@ -117,7 +117,11 @@ async function catalog(root, wit, signal, readyOnly = false, storage = 'sd') {
   return { collection, wads };
 }
 
-async function estimate(image, wit) {
+async function estimate(image, wit, context) {
+  if (image.ext === '.rvz') {
+    if (image.kind === 'gc') return image.decodedSize;
+    return withISO(image, context, decoded => estimate(decoded, wit, context));
+  }
   if (image.kind === 'wii' && image.ext === '.iso') {
     const output = await wit('ISOSIZE', '-ll', '--no-header', '--unit', 'BYTES', image.file);
     for (const line of output.split(/\r?\n/)) {
@@ -285,6 +289,7 @@ async function runLibrary(input, context) {
     const folder = existing?.folder ?? game.folder ?? `${game.title} [${game.id}]`;
     if (!folder) throw new Error('Не удалось выбрать папку игры.');
     const plans = [];
+    let differentImage = false;
     const existingNames = existing ? { ...existing, folder } : null;
     const proposed = { ...game, folder };
     if (!tilesOnly) {
@@ -293,18 +298,27 @@ async function runLibrary(input, context) {
         if (previous && mode === 'prepare') { preserved++; continue; }
         const relative = imagePath(previous ? existingNames : proposed, disc, !previous && (mode === 'prepare' || mode === 'sync' || !game.folder));
         let equal = false;
-        if (previous && (image.ext !== '.iso' || image.kind === 'gc')) {
-          const incoming = [image.file, ...image.parts];
-          const stored = [previous.file, ...previous.parts];
-          equal = incoming.length === stored.length;
-          for (let i = 0; equal && i < incoming.length; i++) equal = await equalFiles(incoming[i], stored[i], signal);
+        if (previous && (!['.iso', '.rvz'].includes(image.ext) || image.kind === 'gc')) {
+          equal = await withISO(image, context, async decoded => {
+            const incoming = [decoded.file, ...decoded.parts];
+            const stored = [previous.file, ...previous.parts];
+            if (incoming.length !== stored.length) return false;
+            for (const [i, file] of incoming.entries()) if (!await equalFiles(file, stored[i], signal)) return false;
+            return true;
+          });
         }
         if (equal) { preserved++; continue; }
         if (previous && mode === 'transfer') {
-          throw new Error(`На карте уже есть другой образ ${game.title}. Для замены выбери «Обновить SD».`);
+          if (chosen) throw new Error(`На карте уже есть другой образ ${game.title}. Для замены выбери «Обновить SD».`);
+          differentImage = true;
+          break;
         }
-        plans.push({ image, relative, previous, bytes: await estimate(image, wit) });
+        plans.push({ image, relative, previous, bytes: card ? await estimate(image, wit, context) : 0 });
       }
+    }
+    if (differentImage) {
+      groups.push({ key, game, plans: [], differentImage });
+      continue;
     }
     const refresh = Boolean(tilesOnly && existingWad && game.kind === 'gc');
     let carryWad = !tilesOnly && !existingWad ? wad : null;
@@ -326,10 +340,11 @@ async function runLibrary(input, context) {
   if (card) {
     const available = availableBytes ?? await fs.statfs(root).then(disk => disk.bavail * disk.bsize);
     const games = groups.map(group => ({
-      id: group.key, title: group.game.title,
+      id: group.key, title: group.game.title, differentImage: Boolean(group.differentImage),
       bytes: total(group.plans.map(plan => plan.bytes)) + (group.wad?.size ?? 0) + (group.generate ? TILE_RESERVE : 0)
     }));
-    if (total(games.map(game => game.bytes)) > available) return { status: 'capacity', games, available };
+    const overCapacity = total(games.map(game => game.bytes)) > available;
+    if (!chosen || overCapacity) return { status: 'capacity', games, available, overCapacity };
   }
 
   const totalJobs = groups.reduce((n, group) => n + group.plans.length + (group.generate || group.wad ? 1 : 0), 0);
@@ -350,7 +365,7 @@ async function runLibrary(input, context) {
       for (const job of group.plans) {
         check(signal);
         progress(done++, totalJobs, group.game.title);
-        const copied = await materialize(job, staging, wit, signal);
+        const copied = await withISO(job.image, context, image => materialize({ ...job, image }, staging, wit, signal));
         if (verifyImages && mode === 'prepare') await verify(copied, wit, signal);
         if (copied.disc === 0) stagedDisc = copied.file;
         paths.push(...[copied.file, ...copied.parts].map(file => path.relative(staging, file)));
@@ -366,7 +381,7 @@ async function runLibrary(input, context) {
           await copyFile(group.wad.file, target, signal);
         } else {
           await fs.mkdir(path.dirname(target), { recursive: true });
-          const disc = stagedDisc ?? group.game.discs.get(0).file;
+          const disc = stagedDisc ?? (destinationGames.collection.get(group.key)?.discs.get(0) ?? group.game.discs.get(0)).file;
           const wad = await tileBuilder.make(group.game, tileName(group.game.title), disc, staging, group.refresh);
           if (group.refresh) {
             const id = shortcutIdentity(wad);

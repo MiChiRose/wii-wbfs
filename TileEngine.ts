@@ -1,5 +1,7 @@
+import { decompressLz77, detectLz77 } from "./build/vendor/x-channel-manager-wii-main/src/lib/lz77";
+import { parseImd5 } from "./build/vendor/x-channel-manager-wii-main/src/lib/wad/imd5";
 import { buildModernProductionChannelWad } from "./build/vendor/x-channel-manager-wii-main/src/lib/wad/modern-generator";
-import { patchOpeningBnrImetTitles, validateOpeningBnr } from "./build/vendor/x-channel-manager-wii-main/src/lib/opening-bnr";
+import { parseU8Archive, patchOpeningBnrImetTitles, validateOpeningBnr } from "./build/vendor/x-channel-manager-wii-main/src/lib/opening-bnr";
 import { verifySerializedWadContentHashes } from "./build/vendor/x-channel-manager-wii-main/src/lib/wad/import-verifier";
 
 declare const nativeDigest: (algorithm: string, encoded: string) => string;
@@ -66,6 +68,18 @@ async function buildTile(gameId: string, channelId: string, title: string, encod
 }
 
 Object.assign(globalThis, {
+  artwork(banner: string) {
+    const data = validateOpeningBnr(decode(banner));
+    if (!data.valid) throw Error("Повреждён баннер WAD.");
+    return [data.components.iconBin, data.components.bannerBin].map(component => {
+      if (!component) return [];
+      const bytes = component.bytes;
+      const payload = bytes[0] === 0x49 && bytes[1] === 0x4d ? parseImd5(bytes).payload : bytes;
+      const raw = detectLz77(payload) ? decompressLz77(payload) : payload;
+      return parseU8Archive(raw).filter(f => f.path.toLowerCase().endsWith(".tpl"))
+        .map(f => ({ name: f.path, data: encode(f.bytes) }));
+    });
+  },
   prepareWiiBanner(wad: string, key: string): void {
     void verifySerializedWadContentHashes(decode(wad), { commonKeys: { 0: decode(key) }, includePlaintext: true })
       .then((result) => {

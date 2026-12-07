@@ -67,6 +67,11 @@ test('capacity choice, WAD-only, transfer and sync preserve unrelated folders', 
   const prepared = await runLibrary({ mode: 'prepare', source, destination, verifyImages: true }, context);
   const task = { mode: 'transfer', source: prepared.root, destination: card };
   assert.equal((await runLibrary(task, { ...context, availableBytes: 120 })).status, 'capacity');
+  const preview = await runLibrary(task, context);
+  assert.equal(preview.status, 'capacity');
+  assert.equal(preview.overCapacity, false);
+  assert.deepEqual(preview.games.map(game => game.id), ['gc:TEST01']);
+  assert.deepEqual(await fs.readdir(card), ['apps']);
   const tilesTask = { mode: 'tiles', source: prepared.root };
   assert.equal((await runLibrary(tilesTask, context)).status, 'key');
   const tileContext = { ...context, makeTileBuilder: async () => ({
@@ -85,11 +90,11 @@ test('capacity choice, WAD-only, transfer and sync preserve unrelated folders', 
   const changed = await fs.readFile(iso);
   changed[0x5ff] = 1;
   await fs.writeFile(iso, changed);
-  const sync = await runLibrary({ mode: 'sync', source, destination: card }, context);
+  const sync = await runLibrary({ mode: 'sync', source, destination: card, selected: ['gc:TEST01'] }, context);
   assert.equal(sync.written, 1);
   assert.deepEqual(await fs.readFile(path.join(card, 'games', 'Fixture Game [TEST01]', 'game.iso')), changed);
   assert.equal(await fs.readFile(marker, 'utf8'), 'keep me');
-  assert.equal((await runLibrary({ mode: 'sync', source, destination: card }, context)).preserved, 1);
+  assert.equal((await runLibrary({ mode: 'sync', source, destination: card, selected: ['gc:TEST01'] }, context)).preserved, 1);
 });
 
 test('cancellation removes staging before publishing and keeps sources', async t => {
@@ -101,6 +106,68 @@ test('cancellation removes staging before publishing and keeps sources', async t
   }), { name: 'AbortError' });
   assert.deepEqual(await fs.readdir(destination), []);
   assert.equal((await fs.stat(path.join(source, 'test.gcm'))).size, 0x600);
+});
+
+test('a transfer copies only the selected game, including both of its discs', async t => {
+  const { source, destination, card } = await folders(t);
+  const ctx = { wit: unusedWit };
+  await fs.writeFile(path.join(source, 'disc2.iso'), image('TEST01', 'Fixture Game', 1));
+  await fs.writeFile(path.join(source, 'other.iso'), image('TEST02', 'Other Game'));
+  const { root } = await runLibrary({ mode: 'prepare', source, destination }, ctx);
+  const transfer = { mode: 'transfer', source: root, destination: card };
+  const preview = await runLibrary(transfer, ctx);
+  assert.equal(preview.games.length, 2);
+  assert.deepEqual(await fs.readdir(card), []);
+  await runLibrary({ ...transfer, selected: ['gc:TEST01'] }, ctx);
+  assert.deepEqual(await fs.readdir(path.join(card, 'games')), ['Fixture Game [TEST01]']);
+  assert.deepEqual((await fs.readdir(path.join(card, 'games', 'Fixture Game [TEST01]'))).sort(), ['disc2.iso', 'game.iso']);
+});
+
+test('a different installed disc is excluded while another game transfers normally', async t => {
+  const { source, destination, card } = await folders(t);
+  const ctx = { wit: unusedWit };
+  await fs.writeFile(path.join(source, 'other.iso'), image('TEST02', 'Other Game'));
+  const { root } = await runLibrary({ mode: 'prepare', source, destination }, ctx);
+  const task = { mode: 'transfer', source: root, destination: card };
+  await runLibrary({ ...task, selected: ['gc:TEST01'] }, ctx);
+  const installed = path.join(card, 'games', 'Fixture Game [TEST01]', 'game.iso');
+  const changed = await fs.readFile(installed);
+  changed[0x5ff] ^= 1;
+  await fs.writeFile(installed, changed);
+  const preview = await runLibrary(task, ctx);
+  assert.equal(preview.games.find(game => game.id === 'gc:TEST01').differentImage, true);
+  assert.equal(preview.games.find(game => game.id === 'gc:TEST02').differentImage, false);
+  await assert.rejects(runLibrary({ ...task, selected: ['gc:TEST01'] }, ctx), /другой образ/);
+  const result = await runLibrary({ ...task, selected: ['gc:TEST02'] }, ctx);
+  assert.equal(result.written, 1);
+  assert.deepEqual(await fs.readFile(installed), changed);
+  assert.equal((await runLibrary(task, ctx)).games.find(game => game.id === 'gc:TEST02').bytes, 0);
+});
+
+test('GameCube RVZ decodes, verifies and rejects a damaged header', {
+  skip: !process.env.WII_WBFS_TEST_NOD || !process.env.WII_WBFS_TEST_WIT
+}, async t => {
+  const { source, destination } = await folders(t);
+  const nodtool = process.env.WII_WBFS_TEST_NOD;
+  const ctx = { wit: createWit(process.env.WII_WBFS_TEST_WIT), nodtool };
+  const exec = require('node:util').promisify(require('node:child_process').execFile);
+  const gc = Buffer.alloc(0x8000);
+  image('TEST01', 'Fixture Game').copy(gc);
+  const iso = path.join(source, 'test.gcm');
+  const rvz = path.join(source, 'test.rvz');
+  await fs.writeFile(iso, gc);
+  await exec(nodtool, ['convert', iso, rvz]);
+  await fs.unlink(iso);
+  const before = await fs.readFile(rvz);
+  const prepared = await runLibrary({ mode: 'prepare', source, destination }, ctx);
+  assert.equal(prepared.written, 1);
+  assert.deepEqual(await fs.readFile(path.join(prepared.root, 'games', 'Fixture Game [TEST01]', 'game.iso')), gc);
+  const report = await runLibrary({ mode: 'doctor', source: rvz }, ctx);
+  assert.equal(report.findings[0].status, 'ok', report.findings[0].text);
+  assert.deepEqual(await fs.readFile(rvz), before);
+  await fs.writeFile(rvz, before.subarray(0, before.length - 1));
+  const broken = await runLibrary({ mode: 'doctor', source: rvz }, ctx);
+  assert.equal(broken.findings[0].status, 'error');
 });
 
 test('channel IDs stay stable and avoid previously allocated IDs', () => {
@@ -172,7 +239,7 @@ test('GameCube tiles refresh in place, keep the other device separate and refuse
     make: async () => fixtureWad(storage, art, channel), save: async () => {}
   }) };
   const task = { source: root, mode: 'tiles' };
-  const transfer = { source: root, destination: card, mode: 'transfer' };
+  const transfer = { source: root, destination: card, mode: 'transfer', selected: ['gc:TEST01'] };
   await runLibrary(task, ctx);
   await runLibrary(transfer, ctx);
   art = 1;

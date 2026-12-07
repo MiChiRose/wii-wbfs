@@ -89,11 +89,89 @@ async function main() {
       await el('storage').selectOption(storage);
       assert.equal(await el('storage-path').innerText(), folder);
     }
+    await el('tiles').uncheck();
+    const modal = page.locator('dialog[open]');
+    await page.evaluate(() => chooseGames({ overCapacity: true, available: 10, games: [
+      { id: 'gc:GBIG01', title: 'Big', bytes: 9 },
+      { id: 'gc:GMID01', title: 'Medium', bytes: 6 },
+      { id: 'gc:GMIN01', title: 'Small', bytes: 4 },
+      { id: 'gc:GDON01', title: 'Ready', bytes: 0 }
+    ] }, {}));
+    await modal.getByLabel('Статус переноса').selectOption('pending');
+    await modal.getByRole('button', { name: 'Подобрать по месту' }).click();
+    assert.deepEqual(await modal.locator('.choices input:checked').evaluateAll(inputs => inputs.map(el => el.value)),
+      ['gc:GMID01', 'gc:GMIN01', 'gc:GDON01']);
+    assert.ok(await modal.getByRole('button', { name: 'Далее' }).isEnabled());
+    await modal.getByRole('button', { name: 'Отмена' }).click();
+    for (const [id, title] of [['GAAE01', 'First Game'], ['GBBE01', 'Second Game']]) {
+      const folder = path.join(source, 'games', title + ' [' + id + ']');
+      await fs.mkdir(folder, { recursive: true });
+      const header = Buffer.alloc(0x8000);
+      header.write(id);
+      header.writeUInt32BE(0xc2339f3d, 0x1c);
+      header.write(title, 0x20);
+      await fs.writeFile(path.join(folder, 'game.iso'), header);
+      if (id === 'GAAE01') {
+        const installed = path.join(destination, path.relative(source, folder));
+        await fs.mkdir(installed, { recursive: true });
+        header[0x7fff] = 1;
+        await fs.writeFile(path.join(installed, 'game.iso'), header);
+      }
+    }
+    await tab('transfer').click();
+    await el('run').click();
+    await modal.getByText('Игры для переноса', { exact: true }).waitFor();
+    await modal.getByLabel('Статус переноса').selectOption('different');
+    assert.ok(await modal.locator('.choices input:visible').isDisabled());
+    await modal.getByRole('button', { name: 'Выбрать показанные' }).click();
+    assert.equal(await modal.locator('.choices input:visible:checked').count(), 0);
+    await modal.getByLabel('Статус переноса').selectOption('all');
+    assert.equal(await modal.locator('img').count(), 0);
+    await modal.getByRole('button', { name: 'Снять показанные' }).click();
+    assert.ok(await modal.getByRole('button', { name: 'Далее' }).isDisabled());
+    await modal.getByRole('searchbox').fill('gbbe01');
+    await modal.getByRole('button', { name: 'Выбрать показанные' }).click();
+    await modal.getByRole('searchbox').fill('');
+    assert.equal(await modal.locator('.choices input:checked').count(), 1);
+    await page.route('https://art.gametdb.com/**', route => route.fulfill({ status: 404, body: '' }));
+    await app.evaluate(() => {
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (url, ...options) => String(url) === 'https://www.gametdb.com/titles.txt?LANG=RU'
+        ? Promise.resolve(new Response('GBBE01 = Каталог GameTDB\r\n'))
+        : originalFetch(url, ...options);
+    });
+    await modal.getByLabel('Названия и обложки GameTDB').check();
+    await modal.getByText('Каталог GameTDB', { exact: true }).waitFor();
+    await modal.getByRole('searchbox').fill('second game');
+    assert.ok(await modal.getByText('Каталог GameTDB', { exact: true }).isVisible());
+    await modal.getByRole('button', { name: 'Далее' }).click();
+    await el('show-result').waitFor();
+    assert.deepEqual((await fs.readdir(path.join(destination, 'games'))).sort(), ['First Game [GAAE01]', 'Second Game [GBBE01]']);
+    assert.equal((await fs.readFile(path.join(destination, 'games', 'First Game [GAAE01]', 'game.iso')))[0x7fff], 1);
     await tab('doctor').click();
     await pick('source-file', 'Выбери образ игры или карту памяти (.raw)', sample, 'source-path');
     await el('run').click();
     await page.locator('#findings [data-result=error]').waitFor();
     assert.match(await el('findings').innerText(), /TEST\.raw/);
+    const opened = app.waitForEvent('window', { timeout: 12000 });
+    await el('open-library').click();
+    const desk = await opened;
+    desk.on('pageerror', error => errors.push(error.message));
+    await desk.locator('#status').getByText('Готово', {exact:true}).waitFor({timeout:12000});
+    await app.evaluate(({ dialog }, selected) => {
+      const original=dialog.showOpenDialog;
+      dialog.showOpenDialog=async()=>{dialog.showOpenDialog=original;return {canceled:false,filePaths:[selected]};};
+    },source);
+    await desk.locator('#library').click();
+    await desk.locator('#catalog').getByText('Second Game',{exact:true}).waitFor({timeout:12000});
+    await desk.locator('#search').fill('GBBE01');
+    await desk.locator('#catalog').getByRole('button',{name:'Подробнее'}).click();
+    await desk.getByRole('textbox',{name:'Своё название'}).fill('Тестовая версия');
+    await desk.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await desk.locator('#catalog').getByText('Тестовая версия',{exact:true}).waitFor();
+    await desk.getByRole('button',{name:'Перенос',exact:true}).click();
+    await desk.getByRole('heading',{name:'План переноса'}).waitFor();
+    await desk.close();
     assert.deepEqual(errors, []);
     console.log('Packaged Windows UI passed: 4 themes, persisted theme, help, 5 modes, native source/destination/file dialogs, SD and USB, doctor report.');
   } finally {

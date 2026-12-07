@@ -92,6 +92,10 @@ async function buildRelease() {
     const banner = await fetch('usbloadergx-uneo.wad',
       '17fed08e433b4baccf020fbf73aa28c8b7a21426d82f909ecb1281410521b3cb',
       'https://raw.githubusercontent.com/wiidev/usbloadergx/0eb2244f711e6ab5eab78518ba236306c362c753/USBLoaderGX_forwarder%5BUNEO%5D.wad', stage);
+    const nod = await fetch('nodtool-windows-x86_64.exe', 'f65de62c44f0ad5d179eff85bd1e92099713ffacbf717f651fb761129a25c7bc',
+      'https://github.com/encounter/nod/releases/download/v2.0.0-alpha.12/nodtool-windows-x86_64.exe', stage);
+    const nodSource = await fetch('nod-v2.0.0-alpha.12.tar.gz', 'e696c90d37cbf9f1daf9edafca021c2a4006a9b9d7261af6f573f602522aa5cc',
+      'https://codeload.github.com/encounter/nod/tar.gz/refs/tags/v2.0.0-alpha.12', stage);
     const gxArchive = await fetch('wiigsc-1.1.zip',
       '1da88f26ae48afad0815c4399190d92a2941d44cada3566dd026749d76672e82',
       'https://github.com/modmii/WiiGSC/releases/download/1.1/WiiGSC.zip', stage);
@@ -122,12 +126,17 @@ async function buildRelease() {
     await copyFiles(__dirname, frontend, ['main.cjs', 'index.html', 'preload.cjs', 'renderer.js', 'ui.css',
       'images.cjs', 'library.cjs', 'tiles.cjs', 'gamecube-banner.cjs', 'saves.cjs', 'package.json', 'icon.png']);
     await copyFiles(path.join(root, 'Assets', 'Consoles'), path.join(frontend, 'media'), ['wii.png', 'gameCube.png', 'wiiU.png']);
+    await fs.cp(path.join(root,'desk'), path.join(frontend,'desk'), { recursive:true, filter: file => !file.endsWith('.test.cjs') });
     const witRoot = path.join(stage, witFolder);
     await copyFiles(path.join(witRoot, 'bin'), tools, ['wit.exe', 'cygwin1.dll', 'cygcrypto-1.1.dll', 'cygncursesw-10.dll', 'cygz.dll']);
     await copyFiles(path.join(channels, 'assets', 'wiigsc-v1.1'), tiles, ['universal-base.wxd', 'USBLoaderGXForwarderSD.dol']);
     const usbDol = path.join(stage, 'Loaders', 'USBLoaderGXForwarder.dol');
     if (await sha256(usbDol) !== 'ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671') throw new Error('Некорректный USB forwarder.');
     await fs.copyFile(usbDol, path.join(tiles, 'USBLoaderGXForwarder.dol'));
+    await fs.copyFile(nod, path.join(tools, 'nodtool.exe'));
+    await fs.mkdir(path.join(notices, 'nodtool'), { recursive: true });
+    run(tar, ['-xf', nodSource, '-C', path.join(notices, 'nodtool'), '--strip-components', '1',
+      'nod-2.0.0-alpha.12/LICENSE-MIT', 'nod-2.0.0-alpha.12/LICENSE-APACHE']);
     await fs.copyFile(banner, path.join(tiles, 'loader-banner.wad'));
     await copyFiles(root, notices, ['LICENSE', 'THIRD_PARTY_NOTICES.md']);
     await fs.copyFile(path.join(witRoot, 'gpl-2.0.txt'), path.join(notices, 'Wiimms ISO Tools GPL-2.0.txt'));
@@ -142,8 +151,8 @@ async function buildRelease() {
     { env: { ...process.env, NODE_PATH: path.join(vendor, 'node_modules') } });
 
     if (onWindows) {
-      run(process.execPath, ['--test', path.join(__dirname, 'library.test.cjs')], {
-        env: { ...process.env, WII_WBFS_TEST_WIT: path.join(tools, 'wit.exe') }
+      run(process.execPath, ['--test', path.join(__dirname, 'library.test.cjs'), path.join(root, 'desk', 'manager.test.cjs')], {
+        env: { ...process.env, WII_WBFS_TEST_WIT: path.join(tools, 'wit.exe'), WII_WBFS_TEST_NOD: path.join(tools, 'nodtool.exe') }
       });
       const tests = path.join(__dirname, 'tests');
       installBuildDependencies(tests);

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <title>Моя Wii</title
+  ><link rel="stylesheet" href="style.css" />
+  <script defer src="ui.js"></script>
+  <header>
+    <h1>Моя Wii</h1>
+    <nav aria-label="Разделы">
+      <button data-tab="games">Коллекция</button><button data-tab="plan">Перенос</button
+      ><button data-tab="storage">Накопители и сохранения</button
+      ><button data-tab="history">История</button>
+    </nav>
+  </header>
+  <main>
+    <div class="toolbar">
+      <button id="library">Добавить папку с играми…</button><button id="sd">Связать SD…</button
+      ><button id="usb">Связать USB…</button><button id="refresh">Обновить</button>
+    </div>
+    <section id="devices" aria-label="Подключённые накопители"></section>
+    <section data-page="games">
+      <div class="heading">
+        <h2>Коллекция</h2>
+        <input id="search" type="search" placeholder="Игра, код или метка" aria-label="Поиск игр" />
+      </div>
+      <div id="catalog"></div>
+      <article id="detail" hidden></article>
+    </section>
+    <section data-page="plan" hidden>
+      <h2>План переноса</h2>
+      <p>Добавь игры из коллекции. Закреплённые игры останутся в плане при подборе по месту.</p>
+      <div id="draft"></div>
+      <div id="budgets"></div>
+      <label><input id="tiles" type="checkbox" checked /> Подготовить плитки</label
+      ><label
+        >WAD для YAWM
+        <select id="wadTarget"></select
+      ></label>
+      <div class="toolbar">
+        <button id="fit">Подобрать по месту</button><button id="schedule">Сохранить план</button>
+      </div>
+      <h3>Очередь</h3>
+      <div id="queue"></div>
+      <div class="toolbar">
+        <button id="resume">Начать / продолжить</button><button id="clear">Очистить очередь</button>
+      </div>
+    </section>
+    <section data-page="storage" hidden>
+      <h2>Накопители и сохранения</h2>
+      <label
+        >Накопитель
+        <select id="device"></select
+      ></label>
+      <div class="toolbar">
+        <button id="backup">Сохранить изменившиеся RAW</button
+        ><button id="readback">Прочитать обратно</button><button id="key">Выбрать keys.bin…</button>
+      </div>
+      <details>
+        <summary>Тест свободного места</summary>
+        <p>
+          Быстрый тест записывает до 32 МиБ. Полный заполняет свободное место, оставляя резерв 64 МиБ. У
+          поддельной карты запись за пределами реальной ёмкости может повредить прежние данные. Используй
+          пустую карту или предварительно сохрани её содержимое.
+        </p>
+        <button id="quick">Быстрый тест</button><button id="full">Полный тест…</button>
+      </details>
+      <h3>Копии на компьютере</h3>
+      <div id="copies"></div>
+    </section>
+    <section data-page="history" hidden>
+      <h2>История</h2>
+      <div id="log"></div>
+    </section>
+  </main>
+  <footer>
+    <span id="status" role="status" aria-live="polite"></span
+    ><button id="cancel" hidden>Остановить</button>
+  </footer>
+  <dialog id="confirm">
+    <p id="question"></p>
+    <form method="dialog">
+      <button value="no" autofocus>Назад</button><button value="yes">Продолжить</button>
+    </form>
+  </dialog>
+</html>

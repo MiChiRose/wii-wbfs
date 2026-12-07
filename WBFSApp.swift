@@ -334,6 +334,9 @@ struct ConverterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 3) {
+                        Button { LibraryWindow.show() } label: { Label("Моя Wii", systemImage: "rectangle.grid.2x2") }
+                            .disabled(model.busy)
+                            .padding(.horizontal, 10)
                         sidebarTitle("Места")
                         place("Рабочий стол", icon: "desktopcomputer", directory: .desktopDirectory)
                         place("Загрузки", icon: "arrow.down.circle", directory: .downloadsDirectory)
@@ -1052,8 +1055,43 @@ private struct GameDoctorSheet: View {
 }
 
 private struct CardSpaceSheet: View {
+    private enum Status: String, CaseIterable {
+        case all = "Все игры"
+        case pending = "К записи"
+        case ready = "Уже на карте"
+        case different = "Другой образ"
+
+        init(_ game: CardGameChoice) {
+            self = game.differentImage ? .different : (game.bytes > 0 ? .pending : .ready)
+        }
+    }
+
     private final class Selection: ObservableObject {
         @Published var ids: Set<String>
+        @Published var query = ""
+        @Published var status = Status.all
+        @Published var showCovers = false
+        @Published var names: [String: String] = [:]
+
+        @MainActor func loadNames() async {
+            guard showCovers, names.isEmpty, let url = URL(string: "https://www.gametdb.com/titles.txt?LANG=RU") else { return }
+            let request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 10)
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let text = String(data: data, encoding: .utf8), !Task.isCancelled else { return }
+            var result: [String: String] = [:]
+            for line in text.split(whereSeparator: \.isNewline) {
+                guard let separator = line.range(of: " = ") else { continue }
+                let id = String(line[..<separator.lowerBound])
+                let title = String(line[separator.upperBound...])
+                if id != "TITLES", Batch.isGameID(id), !title.isEmpty, title.count <= 240 { result[id] = title }
+            }
+            names = result
+        }
+
+        func displayName(_ game: CardGameChoice) -> String {
+            showCovers ? names[game.id] ?? game.title : game.title
+        }
 
         init(_ ids: Set<String>) { self.ids = ids }
     }
@@ -1063,6 +1101,13 @@ private struct CardSpaceSheet: View {
     let onContinue: (Set<String>) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var selection: Selection
+
+    private var visibleGames: [CardGameChoice] {
+        prompt.games.filter { game in
+            (selection.status == .all || selection.status == Status(game)) &&
+            (selection.query.isEmpty || "\(game.title) \(selection.displayName(game)) \(game.id) \(game.platform)".localizedCaseInsensitiveContains(selection.query))
+        }
+    }
 
     init(prompt: CardSpacePrompt, palette: Palette, onContinue: @escaping (Set<String>) -> Void) {
         self.prompt = prompt
@@ -1076,7 +1121,7 @@ private struct CardSpaceSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("На карте не хватает места")
+            Text(prompt.required(for: prompt.selected) > prompt.available ? "На карте не хватает места" : "Игры для переноса")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Text("Выбери игры, которые хочешь перенести. Сними галочки с остальных.")
@@ -1090,7 +1135,27 @@ private struct CardSpaceSheet: View {
             }
             .font(.callout.monospacedDigit())
 
-            List(prompt.games) { game in
+            HStack {
+                TextField("Поиск по названию, ID или консоли", text: $selection.query)
+                Toggle("Названия и обложки GameTDB", isOn: $selection.showCovers)
+                    .toggleStyle(.checkbox)
+                    .task(id: selection.showCovers) { await selection.loadNames() }
+            }
+            HStack {
+                Picker("Показать", selection: $selection.status) {
+                    ForEach(Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Статус переноса")
+                .fixedSize()
+                Button("Выбрать показанные") { selection.ids.formUnion(visibleGames.filter { !$0.differentImage }.map(\.id)) }
+                Button("Снять показанные") { selection.ids.subtract(visibleGames.map(\.id)) }
+                Spacer()
+                Text("Выбрано игр: \(selection.ids.count)")
+            }
+            .font(.callout)
+
+            List(visibleGames) { game in
                 Toggle(isOn: Binding(
                     get: { selection.ids.contains(game.id) },
                     set: { checked in
@@ -1099,14 +1164,31 @@ private struct CardSpaceSheet: View {
                     }
                 )) {
                     HStack {
-                        Text(game.title)
+                        if selection.showCovers {
+                            let region = game.id.dropFirst(3).first
+                            let language = region == "E" ? "US" : region == "J" ? "JA" : "EN"
+                            AsyncImage(url: URL(string: "https://art.gametdb.com/wii/cover/\(language)/\(game.id).png")) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFit()
+                                } else {
+                                    Image(systemName: "opticaldisc").foregroundStyle(palette.muted)
+                                }
+                            }
+                            .frame(width: 36, height: 50)
+                            .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading) {
+                            Text(selection.displayName(game))
+                            Text("\(game.platform) · \(game.id)").font(.caption).foregroundStyle(palette.muted)
+                        }
                         Spacer(minLength: 12)
-                        Text(game.bytes == 0 ? "Уже на карте" : storage(game.bytes))
+                        Text(game.differentImage ? "Другой образ" : (game.bytes == 0 ? "Уже на карте" : storage(game.bytes)))
                             .monospacedDigit()
                             .foregroundStyle(palette.muted)
                     }
                 }
                 .toggleStyle(.checkbox)
+                .disabled(game.differentImage)
                 .padding(.vertical, 3)
             }
             .listStyle(.inset)
@@ -1114,12 +1196,23 @@ private struct CardSpaceSheet: View {
             .background(palette.panel, in: RoundedRectangle(cornerRadius: palette.theme.corner))
             .frame(height: 290)
             .accessibilityLabel("Игры для переноса")
+            .overlay {
+                if visibleGames.isEmpty { Text("По этому запросу игр нет").foregroundStyle(palette.muted) }
+            }
+
+            if prompt.games.contains(where: \.differentImage) {
+                Text("Игры с пометкой «Другой образ» можно заменить через «Обновить SD».")
+                    .font(.callout).foregroundStyle(palette.muted)
+            }
 
             HStack {
                 if !fits {
                     Text("Сними игры ещё на \(storage(required - prompt.available)).")
                         .font(.callout)
                         .foregroundStyle(palette.warning)
+                    Button("Подобрать по месту") {
+                        selection.ids = prompt.fittingGames(from: selection.ids)
+                    }
                 }
                 Spacer()
                 Button("Отмена") { dismiss() }
