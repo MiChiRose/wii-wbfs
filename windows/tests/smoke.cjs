@@ -111,7 +111,16 @@ async function main() {
     await modal.getByRole('searchbox').fill('');
     assert.equal(await modal.locator('.choices input:checked').count(), 1);
     await page.route('https://art.gametdb.com/**', route => route.fulfill({ status: 404, body: '' }));
-    await modal.getByLabel('Обложки GameTDB').check();
+    await app.evaluate(() => {
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (url, ...options) => String(url) === 'https://www.gametdb.com/titles.txt?LANG=RU'
+        ? Promise.resolve(new Response('GBBE01 = Каталог GameTDB\r\n'))
+        : originalFetch(url, ...options);
+    });
+    await modal.getByLabel('Названия и обложки GameTDB').check();
+    await modal.getByText('Каталог GameTDB', { exact: true }).waitFor();
+    await modal.getByRole('searchbox').fill('second game');
+    assert.ok(await modal.getByText('Каталог GameTDB', { exact: true }).isVisible());
     await modal.getByRole('button', { name: 'Далее' }).click();
     await el('show-result').waitFor();
     assert.deepEqual(await fs.readdir(path.join(destination, 'games')), ['Second Game [GBBE01]']);

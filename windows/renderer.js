@@ -109,10 +109,10 @@ function chooseGames(result, previous) {
   const coverOption = document.createElement('label');
   const covers = document.createElement('input');
   covers.type = 'checkbox';
-  coverOption.append(covers, ' Обложки GameTDB');
+  coverOption.append(covers, ' Названия и обложки GameTDB');
   const list = document.createElement('div');
   list.className = 'choices';
-  covers.addEventListener('change', () => {
+  covers.addEventListener('change', async () => {
     for (const row of list.children) {
       const existing = row.querySelector('img');
       if (!covers.checked) {
@@ -131,6 +131,13 @@ function chooseGames(result, previous) {
       image.src = `https://art.gametdb.com/wii/cover/${region}/${id}.png`;
       row.querySelector('input').after(image);
     }
+    const titles = covers.checked ? await window.wii.gameTitles().catch(() => ({})) : {};
+    for (const row of list.children) {
+      const label = row.querySelector('.game-title');
+      const id = row.querySelector('input').value.split(':')[1];
+      label.textContent = (covers.checked && titles[id]) || label.dataset.original;
+    }
+    filterGames();
   });
   const message = document.createElement('p');
   message.setAttribute('role', 'status');
@@ -150,14 +157,19 @@ function chooseGames(result, previous) {
       update();
     });
     const [kind, id] = game.id.split(':');
-    row.append(checkbox, `${game.title} · ${kind === 'gc' ? 'GameCube' : 'Wii'} · ${id} · ${game.bytes ? units(game.bytes) : 'Уже на карте'}`);
+    const title = document.createElement('span');
+    title.className = 'game-title';
+    title.dataset.original = game.title;
+    title.textContent = game.title;
+    row.append(checkbox, title, ` · ${kind === 'gc' ? 'GameCube' : 'Wii'} · ${id} · ${game.bytes ? units(game.bytes) : 'Уже на карте'}`);
     checkbox.value = game.id;
     list.append(row);
   }
-  search.addEventListener('input', () => {
+  function filterGames() {
     const query = search.value.trim().toLocaleLowerCase('ru');
-    for (const row of list.children) row.hidden = !row.textContent.toLocaleLowerCase('ru').includes(query);
-  });
+    for (const row of list.children) row.hidden = !(row.textContent + ' ' + row.querySelector('.game-title').dataset.original).toLocaleLowerCase('ru').includes(query);
+  }
+  search.addEventListener('input', filterGames);
   for (const [label, select] of [['Выбрать показанные', true], ['Снять показанные', false]]) {
     const button = document.createElement('button');
     button.textContent = label;

@@ -1056,6 +1056,27 @@ private struct CardSpaceSheet: View {
         @Published var ids: Set<String>
         @Published var query = ""
         @Published var showCovers = false
+        @Published var names: [String: String] = [:]
+
+        @MainActor func loadNames() async {
+            guard showCovers, names.isEmpty, let url = URL(string: "https://www.gametdb.com/titles.txt?LANG=RU") else { return }
+            let request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 10)
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let text = String(data: data, encoding: .utf8), !Task.isCancelled else { return }
+            var result: [String: String] = [:]
+            for line in text.split(whereSeparator: \.isNewline) {
+                guard let separator = line.range(of: " = ") else { continue }
+                let id = String(line[..<separator.lowerBound])
+                let title = String(line[separator.upperBound...])
+                if id != "TITLES", Batch.isGameID(id), !title.isEmpty, title.count <= 240 { result[id] = title }
+            }
+            names = result
+        }
+
+        func displayName(_ game: CardGameChoice) -> String {
+            showCovers ? names[game.id] ?? game.title : game.title
+        }
 
         init(_ ids: Set<String>) { self.ids = ids }
     }
@@ -1067,7 +1088,7 @@ private struct CardSpaceSheet: View {
     @StateObject private var selection: Selection
 
     private var visibleGames: [CardGameChoice] {
-        prompt.games.filter { selection.query.isEmpty || "\($0.title) \($0.id) \($0.platform)".localizedCaseInsensitiveContains(selection.query) }
+        prompt.games.filter { selection.query.isEmpty || "\($0.title) \(selection.displayName($0)) \($0.id) \($0.platform)".localizedCaseInsensitiveContains(selection.query) }
     }
 
     init(prompt: CardSpacePrompt, palette: Palette, onContinue: @escaping (Set<String>) -> Void) {
@@ -1098,7 +1119,9 @@ private struct CardSpaceSheet: View {
 
             HStack {
                 TextField("Поиск по названию, ID или консоли", text: $selection.query)
-                Toggle("Обложки GameTDB", isOn: $selection.showCovers).toggleStyle(.checkbox)
+                Toggle("Названия и обложки GameTDB", isOn: $selection.showCovers)
+                    .toggleStyle(.checkbox)
+                    .task(id: selection.showCovers) { await selection.loadNames() }
             }
             HStack {
                 Button("Выбрать показанные") { selection.ids.formUnion(visibleGames.map(\.id)) }
@@ -1131,7 +1154,7 @@ private struct CardSpaceSheet: View {
                             .accessibilityHidden(true)
                         }
                         VStack(alignment: .leading) {
-                            Text(game.title)
+                            Text(selection.displayName(game))
                             Text("\(game.platform) · \(game.id)").font(.caption).foregroundStyle(palette.muted)
                         }
                         Spacer(minLength: 12)

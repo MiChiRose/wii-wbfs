@@ -11,6 +11,21 @@ const { createTileBuilder, readKey } = require('./tiles.cjs');
 const RESOURCES = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../build/windows-dev');
 const WIT = path.join(RESOURCES, 'wit', process.platform === 'win32' ? 'wit.exe' : 'wit');
 const TILES = path.join(RESOURCES, 'Wii Tiles');
+const titlesURL = 'https://www.gametdb.com/titles.txt?LANG=RU';
+let titleRequest;
+async function gameTitles() {
+  const response = await fetch(titlesURL, { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error('GameTDB недоступен.');
+  const text = await response.text();
+  const names = {};
+  for (const line of text.split(/\r?\n/)) {
+    const entry = /^([A-Z0-9]{6}) = (.{1,240})$/.exec(line);
+    if (entry && entry[1] !== 'TITLES') names[entry[1]] = entry[2];
+  }
+  if (!Object.keys(names).length) throw new Error('GameTDB вернул пустой каталог.');
+  return names;
+}
+
 const renderer = pathToFileURL(path.join(__dirname, 'index.html')).href;
 const state = { source: null, destination: null, key: null };
 let lastResult = null;
@@ -50,6 +65,10 @@ function setupHandlers(window) {
     });
   }
 
+  handle('game-titles', async () => {
+    titleRequest ??= gameTitles().catch(() => { titleRequest = null; return {}; });
+    return titleRequest;
+  });
   handle('state', () => ({ ...state }));
   handle('pick', async (field, file = false) => {
     if (active || !['source', 'destination', 'key'].includes(field)) return { ...state };
