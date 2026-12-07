@@ -88,7 +88,7 @@ async function libraryAction(env, action, arg, signal, progress) {
       (await hash(await safe(env.home, 'saves/' + sha + '.raw'), signal)) === sha
     )
       return 0;
-    await verifiedCopy(src, env.home, 'saves/' + sha + '.raw', sha, signal);
+    await verifiedCopy(src, env.home, 'saves/' + sha + '.raw', sha, signal, true);
     db.backups.unshift({ key: randomUUID(), device: d.uuid, name, sha, time: Date.now() });
     await persist();
     return 1;
@@ -104,9 +104,10 @@ async function libraryAction(env, action, arg, signal, progress) {
     root = await fs.realpath(root);
     if (!(await fs.stat(root)).isDirectory()) throw Error('Выбери папку.');
     let d = db.devices.find((item) => item.root === root && item.role === role);
-    let uuid = d?.uuid || randomUUID();
+    let uuid = (role === 'library' && d?.uuid) || randomUUID();
     if (role !== 'library') {
       const tag = await safe(root, marker);
+      if ((await stat(tag))?.size > 64) throw Error('Некорректная метка накопителя.');
       if (!(await stat(tag))) await fs.writeFile(tag, uuid, { flag: 'wx', flush: true });
       uuid = (await fs.readFile(tag, 'utf8')).trim();
       if (!/^[a-f0-9-]{36}$/i.test(uuid)) throw Error('Повреждена метка накопителя.');
@@ -143,7 +144,17 @@ async function libraryAction(env, action, arg, signal, progress) {
     try {
       if (sourceWad) tileFile = await safe(src.root, sourceWad.rel);
       else {
-        const sd = db.devices.find((d) => d.role === 'sd' && d.uuid === receiver.uuid);
+        let sd;
+        for (const d of [receiver, ...db.devices]) {
+          if (d.role !== 'sd' || !(await online(d))) continue;
+          if (
+            (await stat(await safe(d.root, 'keys.bin'))) ||
+            (await stat(await safe(d.root, 'bootmii/keys.bin')))
+          ) {
+            sd = d;
+            break;
+          }
+        }
         const builder = await createTileBuilder({
           ...ctx,
           assets: env.tiles,
@@ -243,6 +254,14 @@ async function libraryAction(env, action, arg, signal, progress) {
     details,
     preview;
   switch (action) {
+    case 'connections': {
+      const media = db.devices.filter((d) => d.role !== 'library');
+      return {
+        live: (await Promise.all(media.map(async (d) => ((await online(d)) ? d.uuid : null)))).filter(
+          Boolean,
+        ),
+      };
+    }
     case 'state':
       break;
     case 'attach': {

@@ -9,6 +9,7 @@ const when = (t) => new Date(t).toLocaleString('ru');
 const roles = { sd: 'SD', usb: 'USB', library: 'Папка' };
 let state,
   selected,
+  connectionCheck,
   busy = false,
   report = '',
   draft = [],
@@ -59,6 +60,7 @@ async function run(cmd, arg = {}) {
   document.querySelector('main').inert = true;
   status('Выполняется…');
   try {
+    if (connectionCheck) await connectionCheck;
     const r = await native.call(cmd, arg);
     if (r?.error) throw Error(r.error);
     if (r?.state) {
@@ -521,17 +523,46 @@ for (const role of ['library', 'sd', 'usb'])
     )
       return;
     const r = await run('attach', { role });
-    if (r && role !== 'library') {
-      const d = dev(r.details[0]);
-      if (
-        d &&
-        (d.games.some((g) => g.save) || d.hasSaves) &&
-        (await ask('Скопировать новые и изменившиеся сохранения с ' + d.name + ' на компьютер?'))
-      )
-        await run('backup', { device: d.uuid });
-    }
+    if (r && role !== 'library') await offerBackup(dev(r.details[0]));
   };
-$('refresh').onclick = () => run('refresh');
+async function offerBackup(d) {
+  if (
+    d?.live &&
+    d.hasSaves &&
+    (await ask('Скопировать новые и изменившиеся сохранения с ' + d.name + ' на компьютер?'))
+  )
+    await run('backup', { device: d.uuid });
+}
+async function refreshDevices() {
+  const previous = new Set(media().map((d) => d.uuid));
+  if (await run('refresh')) {
+    for (const d of media()) if (!previous.has(d.uuid)) await offerBackup(d);
+  }
+}
+$('refresh').onclick = refreshDevices;
+async function watchConnections() {
+  if (
+    !state ||
+    busy ||
+    connectionCheck ||
+    document.hidden ||
+    document.querySelector('dialog[open]') ||
+    !devices().some((d) => d.role !== 'library')
+  )
+    return;
+  connectionCheck = native.call('connections', {}).catch(() => null);
+  let result;
+  try {
+    result = await connectionCheck;
+  } finally {
+    connectionCheck = undefined;
+  }
+  if (busy || !result?.live || document.querySelector('dialog[open]')) return;
+  const live = new Set(result.live);
+  if (devices().some((d) => d.role !== 'library' && live.has(d.uuid) !== d.live)) await refreshDevices();
+}
+window.addEventListener('focus', watchConnections);
+setInterval(watchConnections, 15000);
 $('schedule').onclick = async () => {
   const r = await run('plan', {
     jobs: draft.map((j) => ({

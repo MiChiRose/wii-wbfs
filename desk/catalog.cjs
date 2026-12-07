@@ -16,6 +16,7 @@ async function online(device) {
   try {
     if (device.role === 'library') return (await fs.realpath(device.root)) === device.root;
     const file = await safe(device.root, marker);
+    if ((await stat(file))?.size > 64) return false;
     return (await fs.readFile(file, 'utf8')).trim() === device.uuid;
   } catch {
     return false;

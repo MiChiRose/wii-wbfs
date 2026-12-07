@@ -70,6 +70,20 @@ test('durable two-device queue, disconnect, readback and privacy report', async 
   await fs.writeFile(file, bytes);
   await assert.rejects(call('readback', { device: ids.sd }), /сумма отличается/);
 });
+test('another card at the same mount point cannot receive the original queue', async (t) => {
+  const { call, dirs, ids, gs } = await fixture(t);
+  await call('plan', { jobs: [{ key: gs[0].key, to: ids.sd }] });
+  await fs.rename(dirs.sd, dirs.sd + '-original');
+  await fs.mkdir(dirs.sd);
+  const other = (await call('attach', { role: 'sd', root: dirs.sd })).details[0];
+  assert.notEqual(other, ids.sd);
+  assert.ok(!(await call('connections')).live.includes(ids.sd));
+  await assert.rejects(call('resume'), /Подключи/);
+  assert.deepEqual(await fs.readdir(dirs.sd), ['.wii-wbfs-device']);
+  await call('attach', { role: 'sd', root: dirs.sd + '-original' });
+  await call('resume');
+  assert.deepEqual(await fs.readdir(dirs.sd), ['.wii-wbfs-device']);
+});
 test('snapshot changed saves, preserve current save on restore and archive only the selected game', async (t) => {
   const { call, dirs, ids, gs } = await fixture(t);
   await call('plan', { jobs: gs.map((g) => ({ key: g.key, to: ids.sd })) });
