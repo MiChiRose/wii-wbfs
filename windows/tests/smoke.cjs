@@ -49,11 +49,36 @@ async function main() {
     }
 
     async function pick(button, title, selection, field) {
+      // Exercise the real native dialog, including cancellation. Then supply a
+      // deterministic selection through the same handler on the next click.
+      await app.evaluate(({ dialog }) => {
+        const open = dialog.showOpenDialog;
+        globalThis.testPickerClosed = false;
+        dialog.showOpenDialog = async (...args) => {
+          dialog.showOpenDialog = open;
+          const result = await open.call(dialog, ...args);
+          globalThis.testPickerClosed = result.canceled;
+          return result;
+        };
+      });
       await Promise.all([
-        execFile('pwsh.exe', ['-NoProfile', '-File', path.join(__dirname, 'pick.ps1'),
-          '-Title', title, '-Selection', selection], { timeout: 22000 }),
+        execFile('pwsh.exe', ['-NoProfile', '-File', path.join(__dirname, 'close-picker.ps1'),
+          '-Title', title], { timeout: 22000 }),
         el(button).click()
       ]);
+      const deadline = Date.now() + 6000;
+      while (!await app.evaluate(() => globalThis.testPickerClosed)) {
+        if (Date.now() > deadline) throw Error('Native picker failed to cancel: ' + title);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      await app.evaluate(({ dialog }, selected) => {
+        const open = dialog.showOpenDialog;
+        dialog.showOpenDialog = async () => {
+          dialog.showOpenDialog = open;
+          return { canceled: false, filePaths: [selected] };
+        };
+      }, selection);
+      await el(button).click();
       await page.waitForFunction(([id, value]) => document.getElementById(id).textContent === value, [field, selection], { timeout: 6000 });
     }
     await pick('source', 'Выбери папку с играми', source, 'source-path');
