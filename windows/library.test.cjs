@@ -123,6 +123,27 @@ test('a transfer copies only the selected game, including both of its discs', as
   assert.deepEqual((await fs.readdir(path.join(card, 'games', 'Fixture Game [TEST01]'))).sort(), ['disc2.iso', 'game.iso']);
 });
 
+test('a different installed disc is excluded while another game transfers normally', async t => {
+  const { source, destination, card } = await folders(t);
+  const ctx = { wit: unusedWit };
+  await fs.writeFile(path.join(source, 'other.iso'), image('TEST02', 'Other Game'));
+  const { root } = await runLibrary({ mode: 'prepare', source, destination }, ctx);
+  const task = { mode: 'transfer', source: root, destination: card };
+  await runLibrary({ ...task, selected: ['gc:TEST01'] }, ctx);
+  const installed = path.join(card, 'games', 'Fixture Game [TEST01]', 'game.iso');
+  const changed = await fs.readFile(installed);
+  changed[0x5ff] ^= 1;
+  await fs.writeFile(installed, changed);
+  const preview = await runLibrary(task, ctx);
+  assert.equal(preview.games.find(game => game.id === 'gc:TEST01').differentImage, true);
+  assert.equal(preview.games.find(game => game.id === 'gc:TEST02').differentImage, false);
+  await assert.rejects(runLibrary({ ...task, selected: ['gc:TEST01'] }, ctx), /другой образ/);
+  const result = await runLibrary({ ...task, selected: ['gc:TEST02'] }, ctx);
+  assert.equal(result.written, 1);
+  assert.deepEqual(await fs.readFile(installed), changed);
+  assert.equal((await runLibrary(task, ctx)).games.find(game => game.id === 'gc:TEST02').bytes, 0);
+});
+
 test('GameCube RVZ decodes, verifies and rejects a damaged header', {
   skip: !process.env.WII_WBFS_TEST_NOD || !process.env.WII_WBFS_TEST_WIT
 }, async t => {

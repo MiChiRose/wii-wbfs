@@ -289,6 +289,7 @@ async function runLibrary(input, context) {
     const folder = existing?.folder ?? game.folder ?? `${game.title} [${game.id}]`;
     if (!folder) throw new Error('Не удалось выбрать папку игры.');
     const plans = [];
+    let differentImage = false;
     const existingNames = existing ? { ...existing, folder } : null;
     const proposed = { ...game, folder };
     if (!tilesOnly) {
@@ -308,10 +309,16 @@ async function runLibrary(input, context) {
         }
         if (equal) { preserved++; continue; }
         if (previous && mode === 'transfer') {
-          throw new Error(`На карте уже есть другой образ ${game.title}. Для замены выбери «Обновить SD».`);
+          if (chosen) throw new Error(`На карте уже есть другой образ ${game.title}. Для замены выбери «Обновить SD».`);
+          differentImage = true;
+          break;
         }
         plans.push({ image, relative, previous, bytes: card ? await estimate(image, wit, context) : 0 });
       }
+    }
+    if (differentImage) {
+      groups.push({ key, game, plans: [], differentImage });
+      continue;
     }
     const refresh = Boolean(tilesOnly && existingWad && game.kind === 'gc');
     let carryWad = !tilesOnly && !existingWad ? wad : null;
@@ -333,7 +340,7 @@ async function runLibrary(input, context) {
   if (card) {
     const available = availableBytes ?? await fs.statfs(root).then(disk => disk.bavail * disk.bsize);
     const games = groups.map(group => ({
-      id: group.key, title: group.game.title,
+      id: group.key, title: group.game.title, differentImage: Boolean(group.differentImage),
       bytes: total(group.plans.map(plan => plan.bytes)) + (group.wad?.size ?? 0) + (group.generate ? TILE_RESERVE : 0)
     }));
     const overCapacity = total(games.map(game => game.bytes)) > available;

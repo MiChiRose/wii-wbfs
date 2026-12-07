@@ -91,6 +91,7 @@ struct CardGameChoice: Identifiable, Sendable {
     let title: String
     let platform: String
     var bytes: Int64
+    let differentImage: Bool
 }
 
 struct CardSpacePrompt: Error, Sendable, Identifiable {
@@ -102,6 +103,17 @@ struct CardSpacePrompt: Error, Sendable, Identifiable {
 
     func required(for selection: Set<String>) -> Int64 {
         additional + games.filter { selection.contains($0.id) }.reduce(0) { $0 + $1.bytes }
+    }
+
+    func fittingGames(from selection: Set<String>) -> Set<String> {
+        var remaining = available - additional
+        var kept = Set<String>()
+        for game in games.sorted(by: { ($0.bytes, $0.id) < ($1.bytes, $1.id) })
+            where selection.contains(game.id) && !game.differentImage && game.bytes <= remaining {
+            kept.insert(game.id)
+            remaining -= game.bytes
+        }
+        return kept
     }
 }
 
@@ -1002,6 +1014,7 @@ struct Batch {
         let knownIDs = Set(choices.map(\.id))
         var toCopy: [ReadyFile] = []
         var replaceableTiles = Set<[String]>()
+        var differentImages = Set<String>()
         var costs: [String: Int64] = [:]
         var overhead: Int64 = 0
         if mode == .transfer {
@@ -1026,6 +1039,14 @@ struct Batch {
                    length <= 32 * 1024 * 1024, try size(target) <= 32 * 1024 * 1024,
                    try WiiTileBuilder.sameShortcut(Data(contentsOf: target), Data(contentsOf: file.url)) {
                     replaceableTiles.insert(path)
+                } else if let id, root != "wad", files.fileExists(atPath: target.path) {
+                    if try !equalFiles(file.url, target) {
+                        guard selectedGames?.contains(id) != true else {
+                            throw BatchIssue("На накопителе другой образ \(id). Для замены выбери «Обновить SD».")
+                        }
+                        differentImages.insert(id)
+                    }
+                    continue
                 } else if try !needsCopy(canonical, to: parent) {
                     continue
                 }
@@ -1039,7 +1060,8 @@ struct Batch {
             }
             for card in memoryCards { costs[card.id, default: 0] += card.requiredSpace }
             try checkCardCapacity(choices, costs: costs, additional: overhead, root: parent,
-                                  limit: cardCapacity, selected: selectedGames, generatedTiles: entries.map(\.tile))
+                                  limit: cardCapacity, selected: selectedGames, generatedTiles: entries.map(\.tile),
+                                  differentImages: differentImages)
         }
         if let selectedGames { entries.removeAll { !selectedGames.contains($0.tile.id) } }
         let builder = if !entries.isEmpty, let cardTileBuilder { try cardTileBuilder() } else { tileBuilder }
@@ -1789,7 +1811,7 @@ struct Batch {
 
     private func checkCardCapacity(
         _ tiles: [WiiTile], costs: [String: Int64], additional: Int64, root: URL, limit: Int64?,
-        selected: Set<String>?, generatedTiles: [WiiTile]
+        selected: Set<String>?, generatedTiles: [WiiTile], differentImages: Set<String> = []
     ) throws {
         let reported = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity.map(Int64.init)
         guard let available = limit ?? reported else {
@@ -1802,10 +1824,12 @@ struct Batch {
             let pendingTile: Int64 = generated.contains(tile.id) ? 18 * 1024 * 1024 : 0
             let bytes = written + pendingTile
             unique[tile.id] = CardGameChoice(id: tile.id, title: tile.title,
-                                            platform: tile.gameCube ? "GameCube" : "Wii", bytes: bytes > 0 ? bytes + 256 * 1024 : 0)
+                                            platform: tile.gameCube ? "GameCube" : "Wii", bytes: bytes > 0 ? bytes + 256 * 1024 : 0,
+                                            differentImage: differentImages.contains(tile.id))
         }
         let games = unique.values.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        let active = selected.map { $0.intersection(unique.keys) } ?? Set(unique.keys)
+        let eligible = Set(unique.keys).subtracting(differentImages)
+        let active = selected.map { $0.intersection(eligible) } ?? eligible
         let prompt = CardSpacePrompt(games: games, available: available, additional: additional, selected: active)
         if (selected == nil && !games.isEmpty) || prompt.required(for: active) > available { throw prompt }
     }

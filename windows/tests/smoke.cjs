@@ -90,6 +90,19 @@ async function main() {
       assert.equal(await el('storage-path').innerText(), folder);
     }
     await el('tiles').uncheck();
+    const modal = page.locator('dialog[open]');
+    await page.evaluate(() => chooseGames({ overCapacity: true, available: 10, games: [
+      { id: 'gc:GBIG01', title: 'Big', bytes: 9 },
+      { id: 'gc:GMID01', title: 'Medium', bytes: 6 },
+      { id: 'gc:GMIN01', title: 'Small', bytes: 4 },
+      { id: 'gc:GDON01', title: 'Ready', bytes: 0 }
+    ] }, {}));
+    await modal.getByLabel('Статус переноса').selectOption('pending');
+    await modal.getByRole('button', { name: 'Подобрать по месту' }).click();
+    assert.deepEqual(await modal.locator('.choices input:checked').evaluateAll(inputs => inputs.map(el => el.value)),
+      ['gc:GMID01', 'gc:GMIN01', 'gc:GDON01']);
+    assert.ok(await modal.getByRole('button', { name: 'Далее' }).isEnabled());
+    await modal.getByRole('button', { name: 'Отмена' }).click();
     for (const [id, title] of [['GAAE01', 'First Game'], ['GBBE01', 'Second Game']]) {
       const folder = path.join(source, 'games', title + ' [' + id + ']');
       await fs.mkdir(folder, { recursive: true });
@@ -98,11 +111,21 @@ async function main() {
       header.writeUInt32BE(0xc2339f3d, 0x1c);
       header.write(title, 0x20);
       await fs.writeFile(path.join(folder, 'game.iso'), header);
+      if (id === 'GAAE01') {
+        const installed = path.join(destination, path.relative(source, folder));
+        await fs.mkdir(installed, { recursive: true });
+        header[0x7fff] = 1;
+        await fs.writeFile(path.join(installed, 'game.iso'), header);
+      }
     }
     await tab('transfer').click();
     await el('run').click();
-    const modal = page.locator('dialog[open]');
     await modal.getByText('Игры для переноса', { exact: true }).waitFor();
+    await modal.getByLabel('Статус переноса').selectOption('different');
+    assert.ok(await modal.locator('.choices input:visible').isDisabled());
+    await modal.getByRole('button', { name: 'Выбрать показанные' }).click();
+    assert.equal(await modal.locator('.choices input:visible:checked').count(), 0);
+    await modal.getByLabel('Статус переноса').selectOption('all');
     assert.equal(await modal.locator('img').count(), 0);
     await modal.getByRole('button', { name: 'Снять показанные' }).click();
     assert.ok(await modal.getByRole('button', { name: 'Далее' }).isDisabled());
@@ -123,7 +146,8 @@ async function main() {
     assert.ok(await modal.getByText('Каталог GameTDB', { exact: true }).isVisible());
     await modal.getByRole('button', { name: 'Далее' }).click();
     await el('show-result').waitFor();
-    assert.deepEqual(await fs.readdir(path.join(destination, 'games')), ['Second Game [GBBE01]']);
+    assert.deepEqual((await fs.readdir(path.join(destination, 'games'))).sort(), ['First Game [GAAE01]', 'Second Game [GBBE01]']);
+    assert.equal((await fs.readFile(path.join(destination, 'games', 'First Game [GAAE01]', 'game.iso')))[0x7fff], 1);
     await tab('doctor').click();
     await pick('source-file', 'Выбери образ игры или карту памяти (.raw)', sample, 'source-path');
     await el('run').click();

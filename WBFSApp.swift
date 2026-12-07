@@ -1052,9 +1052,21 @@ private struct GameDoctorSheet: View {
 }
 
 private struct CardSpaceSheet: View {
+    private enum Status: String, CaseIterable {
+        case all = "Все игры"
+        case pending = "К записи"
+        case ready = "Уже на карте"
+        case different = "Другой образ"
+
+        init(_ game: CardGameChoice) {
+            self = game.differentImage ? .different : (game.bytes > 0 ? .pending : .ready)
+        }
+    }
+
     private final class Selection: ObservableObject {
         @Published var ids: Set<String>
         @Published var query = ""
+        @Published var status = Status.all
         @Published var showCovers = false
         @Published var names: [String: String] = [:]
 
@@ -1088,7 +1100,10 @@ private struct CardSpaceSheet: View {
     @StateObject private var selection: Selection
 
     private var visibleGames: [CardGameChoice] {
-        prompt.games.filter { selection.query.isEmpty || "\($0.title) \(selection.displayName($0)) \($0.id) \($0.platform)".localizedCaseInsensitiveContains(selection.query) }
+        prompt.games.filter { game in
+            (selection.status == .all || selection.status == Status(game)) &&
+            (selection.query.isEmpty || "\(game.title) \(selection.displayName(game)) \(game.id) \(game.platform)".localizedCaseInsensitiveContains(selection.query))
+        }
     }
 
     init(prompt: CardSpacePrompt, palette: Palette, onContinue: @escaping (Set<String>) -> Void) {
@@ -1124,7 +1139,13 @@ private struct CardSpaceSheet: View {
                     .task(id: selection.showCovers) { await selection.loadNames() }
             }
             HStack {
-                Button("Выбрать показанные") { selection.ids.formUnion(visibleGames.map(\.id)) }
+                Picker("Показать", selection: $selection.status) {
+                    ForEach(Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Статус переноса")
+                .fixedSize()
+                Button("Выбрать показанные") { selection.ids.formUnion(visibleGames.filter { !$0.differentImage }.map(\.id)) }
                 Button("Снять показанные") { selection.ids.subtract(visibleGames.map(\.id)) }
                 Spacer()
                 Text("Выбрано игр: \(selection.ids.count)")
@@ -1158,12 +1179,13 @@ private struct CardSpaceSheet: View {
                             Text("\(game.platform) · \(game.id)").font(.caption).foregroundStyle(palette.muted)
                         }
                         Spacer(minLength: 12)
-                        Text(game.bytes == 0 ? "Уже на карте" : storage(game.bytes))
+                        Text(game.differentImage ? "Другой образ" : (game.bytes == 0 ? "Уже на карте" : storage(game.bytes)))
                             .monospacedDigit()
                             .foregroundStyle(palette.muted)
                     }
                 }
                 .toggleStyle(.checkbox)
+                .disabled(game.differentImage)
                 .padding(.vertical, 3)
             }
             .listStyle(.inset)
@@ -1171,12 +1193,23 @@ private struct CardSpaceSheet: View {
             .background(palette.panel, in: RoundedRectangle(cornerRadius: palette.theme.corner))
             .frame(height: 290)
             .accessibilityLabel("Игры для переноса")
+            .overlay {
+                if visibleGames.isEmpty { Text("По этому запросу игр нет").foregroundStyle(palette.muted) }
+            }
+
+            if prompt.games.contains(where: \.differentImage) {
+                Text("Игры с пометкой «Другой образ» можно заменить через «Обновить SD».")
+                    .font(.callout).foregroundStyle(palette.muted)
+            }
 
             HStack {
                 if !fits {
                     Text("Сними игры ещё на \(storage(required - prompt.available)).")
                         .font(.callout)
                         .foregroundStyle(palette.warning)
+                    Button("Подобрать по месту") {
+                        selection.ids = prompt.fittingGames(from: selection.ids)
+                    }
                 }
                 Spacer()
                 Button("Отмена") { dismiss() }
