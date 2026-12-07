@@ -12,7 +12,6 @@ const RESOURCES = app.isPackaged ? process.resourcesPath : path.resolve(__dirnam
 const WIT = path.join(RESOURCES, 'wit', process.platform === 'win32' ? 'wit.exe' : 'wit');
 const TILES = path.join(RESOURCES, 'Wii Tiles');
 const renderer = pathToFileURL(path.join(__dirname, 'index.html')).href;
-const smoke = process.argv.find(argument => argument.startsWith('--smoke-output='));
 const state = { source: null, destination: null, key: null };
 let lastResult = null;
 let active = null;
@@ -20,7 +19,6 @@ let closeAfterCancel = false;
 let preferences = {};
 
 async function loadPreferences() {
-  if (smoke) return;
   const file = path.join(app.getPath('userData'), 'preferences.json');
   try {
     preferences = JSON.parse(await fs.readFile(file, 'utf8')) ?? {};
@@ -29,7 +27,6 @@ async function loadPreferences() {
 }
 
 async function savePreferences() {
-  if (smoke) return;
   const folder = app.getPath('userData');
   const file = path.join(folder, 'preferences.json');
   await fs.mkdir(folder, { recursive: true });
@@ -148,24 +145,12 @@ async function openWindow() {
   window.webContents.on('will-navigate', event => event.preventDefault());
   setupHandlers(window);
   await window.loadFile(path.join(__dirname, 'index.html'));
-  if (smoke) {
-    const witVersion = await createWit(WIT)('VERSION');
-    const rendered = await window.webContents.executeJavaScript(
-      'window.wii.state().then(() => ({title: document.title, modes: document.querySelectorAll("[data-mode]").length}))'
-    );
-    if (rendered.title !== 'Wii WBFS' || rendered.modes !== 5 || !/3\.05a/i.test(witVersion)) {
-      throw new Error('Windows smoke test failed.');
-    }
-    await fs.writeFile(smoke.slice('--smoke-output='.length), JSON.stringify({ ...rendered, witVersion }));
-    app.quit();
-  } else {
-    window.show();
-  }
+  window.show();
 }
 
-if (smoke || app.requestSingleInstanceLock()) {
+if (app.requestSingleInstanceLock()) {
   app.whenReady().then(openWindow).catch(error => {
-    if (!smoke) dialog.showErrorBox('Wii WBFS', resultError(error));
+    dialog.showErrorBox('Wii WBFS', resultError(error));
     console.error(error);
     app.exit(1);
   });

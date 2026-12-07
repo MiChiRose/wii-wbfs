@@ -16,12 +16,12 @@ let busy = false;
 let folderResult = false;
 let progressLabel = '';
 
-function status(text, failure = false) {
+function setStatus(text, failure = false) {
   get('status').textContent = text;
   get('status').classList.toggle('error', failure);
 }
 
-function location(name, value, placeholder) {
+function showPath(name, value, placeholder) {
   get(name).textContent = value || placeholder;
   get(name).title = value || '';
 }
@@ -39,14 +39,15 @@ function draw() {
   get('source-file').hidden = !file;
   get('destination-row').hidden = file || mode === 'tiles';
   get('destination-label').textContent = card ? 'SD-карта или USB' : 'Куда сохранить';
-  location('source-path', paths.source, file ? 'Файл или папка с играми' : 'Папка с играми');
-  location('destination-path', paths.destination, card ? 'Корень карты или USB-накопителя' : 'Рядом с исходной папкой');
-  location('key-path', paths.key, 'Приложение ищет его и на карте');
+  showPath('source-path', paths.source, file ? 'Файл или папка с играми' : 'Папка с играми');
+  showPath('destination-path', paths.destination, card ? 'Корень карты или USB-накопителя' : 'Рядом с исходной папкой');
+  showPath('key-path', paths.key, 'Приложение ищет его и на карте');
   get('options').hidden = file;
   get('verify-row').hidden = mode !== 'prepare';
   get('tiles-row').hidden = mode === 'tiles';
   get('storage-row').hidden = mode === 'prepare' && !get('tiles').checked;
   get('storage').disabled = busy;
+  get('storage-path').textContent = get('storage').value === 'usb' ? 'wad/Wii Game Tiles USB/' : 'wad/Wii Game Tiles/';
   get('key-row').hidden = mode !== 'tiles' && !get('tiles').checked;
   get('run').disabled = busy || !paths.source || (card && !paths.destination);
   get('cancel').hidden = !busy;
@@ -58,8 +59,8 @@ function draw() {
 
 async function pick(field, file = false) {
   paths = await window.wii.pick(field, file);
-  if (paths.error) status(paths.error, true);
-  else if (paths.source) status('Готово к запуску.');
+  if (paths.error) setStatus(paths.error, true);
+  else if (paths.source) setStatus('Готово к запуску.');
   if (field === 'source') {
     folderResult = false;
     get('findings-section').hidden = true;
@@ -68,7 +69,7 @@ async function pick(field, file = false) {
   return !paths.error;
 }
 
-function prompt(title, explanation, buttons) {
+function showPrompt(title, explanation, buttons) {
   get('dialog-title').textContent = title;
   get('dialog-text').textContent = explanation;
   const content = get('dialog-content');
@@ -96,7 +97,7 @@ const units = bytes => new Intl.NumberFormat('ru', {
 
 function chooseGames(result, previous) {
   const checked = new Set(result.games.map(game => game.id));
-  const wrapper = prompt('На карте не хватает места', `Свободно ${units(result.available)}. Сними галочки с игр, которые оставишь на потом.`, [
+  const wrapper = showPrompt('На карте не хватает места', `Свободно ${units(result.available)}. Сними галочки с игр, которые оставишь на потом.`, [
     { label: 'Отмена' }, { label: 'Далее', primary: true, run: () => run({ ...previous, selected: [...checked] }) }
   ]);
   const list = document.createElement('div');
@@ -151,7 +152,7 @@ async function run(extra = {}) {
   folderResult = false;
   progressLabel = '';
   get('findings-section').hidden = true;
-  status('Готовлю операцию…');
+  setStatus('Готовлю операцию…');
   get('progress').removeAttribute('value');
   draw();
   let result;
@@ -167,34 +168,34 @@ async function run(extra = {}) {
   draw();
   switch (result.status) {
     case 'done':
-      status(`Готово. Записано образов: ${result.written} · Пропущено: ${result.preserved} · Плиток: ${result.tiles}.`);
+      setStatus(`Готово. Записано образов: ${result.written} · Пропущено: ${result.preserved} · Плиток: ${result.tiles}.`);
       break;
     case 'diagnosed': {
       const errors = result.findings.filter(find => find.status === 'error').length;
-      status(`Проверено файлов: ${result.findings.length} · Ошибок: ${errors}.`, errors > 0);
+      setStatus(`Проверено файлов: ${result.findings.length} · Ошибок: ${errors}.`, errors > 0);
       showFindings(result.findings);
       break;
     }
     case 'conflict':
-      status('Выбери, куда сохранить готовые игры.');
-      prompt('Папка WBFS уже есть', `Обнови «${result.existing}» или создай отдельную копию «${result.next}».`, [
+      setStatus('Выбери, куда сохранить готовые игры.');
+      showPrompt('Папка WBFS уже есть', `Обнови «${result.existing}» или создай отдельную копию «${result.next}».`, [
         { label: 'Отмена' }, { label: 'Создать новую', run: () => run({ choice: 'new' }) },
         { label: 'Обновить папку', primary: true, run: () => run({ choice: 'merge' }) }
       ]);
       break;
     case 'capacity':
-      status('Выбери игры, которые поместятся на карту.');
+      setStatus('Выбери игры, которые поместятся на карту.');
       chooseGames(result, extra);
       break;
     case 'key':
-      status('Для создания плиток нужен keys.bin из бэкапа BootMii.');
-      prompt('Выбери ключ BootMii', 'Приложение читает ключ локально. Он нужен только для создания плиток.', [
+      setStatus('Для создания плиток нужен keys.bin из бэкапа BootMii.');
+      showPrompt('Выбери ключ BootMii', 'Приложение читает ключ локально. Он нужен только для создания плиток.', [
         { label: 'Отмена' },
         { label: 'Выбрать keys.bin…', primary: true, run: async () => { if (await pick('key') && paths.key) await run(extra); } }
       ]);
       break;
-    case 'cancelled': status('Отменено. Можно запустить снова.'); break;
-    default: status(result.message, true); break;
+    case 'cancelled': setStatus('Отменено. Можно запустить снова.'); break;
+    default: setStatus(result.message, true); break;
   }
 }
 
@@ -203,22 +204,23 @@ for (const button of tabButtons) {
     mode = button.dataset.mode;
     folderResult = false;
     get('findings-section').hidden = true;
-    status('Выбери исходные файлы и место назначения.');
+    setStatus('Выбери исходные файлы и место назначения.');
     draw();
   });
 }
 for (const field of ['source', 'destination', 'key']) get(field).addEventListener('click', () => pick(field));
 get('source-file').addEventListener('click', () => pick('source', true));
 get('tiles').addEventListener('change', draw);
+get('storage').addEventListener('change', draw);
 get('run').addEventListener('click', () => run());
 get('cancel').addEventListener('click', () => window.wii.cancel());
 get('show-result').addEventListener('click', async () => {
   const error = await window.wii.showResult();
-  if (error) status(error, true);
+  if (error) setStatus(error, true);
 });
 get('help').addEventListener('click', showHelp);
 function showHelp() {
-  const wrapper = prompt('Быстрый старт', 'Выбери один из режимов в верхней панели.', [{ label: 'Понятно', primary: true }]);
+  const wrapper = showPrompt('Быстрый старт', 'Выбери один из режимов в верхней панели.', [{ label: 'Понятно', primary: true }]);
   const steps = [
     '«Подготовить игры» создаёт новую папку WBFS из твоих образов.',
     '«На SD-карту» переносит готовые игры. Если места мало, выбери, во что хочешь сыграть.',
@@ -244,7 +246,7 @@ function setTheme(theme) {
 get('theme').addEventListener('change', event => setTheme(event.target.value));
 setTheme(localStorage.getItem('wii-theme'));
 window.wii.onProgress(({ done, total, label }) => {
-  if (label !== progressLabel) { status(label); progressLabel = label; }
+  if (label !== progressLabel) { setStatus(label); progressLabel = label; }
   if (total) {
     get('progress').max = total;
     get('progress').value = done;

@@ -44,6 +44,42 @@ async function copyFiles(from, to, entries) {
   for (const entry of entries) await fs.copyFile(path.join(from, entry), path.join(to, entry));
 }
 
+async function unpackWit(tar, stage) {
+  const filename = witFolder + '.zip';
+  let archive;
+  try {
+    archive = await fetch(filename, '049670558970f0cea2796d68e0ba1e48491474b5708bf12a95ab8a185f4e59c1',
+      'https://wit.wiimm.de/download/' + filename, stage);
+  } catch (error) {
+    console.warn('Использую проверенную копию WIT из выпуска Windows 1.10.3.', error.message);
+    const backup = await fetch('Wii-WBFS-Windows-x64-1.10.3.zip',
+      '3427e8087ceb0232391fcc4e6564ab9ccfe8987ccc314af3c92e57960ea092f9',
+      'https://github.com/MiChiRose/wii-wbfs/releases/download/windows-v1.10.3/Wii-WBFS-Windows-x64-1.10.3.zip', stage);
+    const previous = await fs.mkdtemp(path.join(stage, 'previous-'));
+    const license = 'Wiimms ISO Tools GPL-2.0.txt';
+    const source = 'Wiimms ISO Tools source.txt';
+    run(tar, ['-xf', backup, '-C', previous, 'Wii WBFS/resources/wit', 'Wii WBFS/Notices/' + license, 'Wii WBFS/Notices/' + source]);
+    const extracted = path.join(previous, 'Wii WBFS');
+    const root = path.join(stage, witFolder);
+    await fs.mkdir(path.join(root, 'doc'), { recursive: true });
+    await fs.rename(path.join(extracted, 'resources', 'wit'), path.join(root, 'bin'));
+    await fs.rename(path.join(extracted, 'Notices', license), path.join(root, 'gpl-2.0.txt'));
+    await fs.rename(path.join(extracted, 'Notices', source), path.join(root, 'doc', 'wit-source.txt'));
+    return;
+  }
+  run(tar, ['-xf', archive, '-C', stage]);
+}
+
+function installBuildDependencies(folder) {
+  const args = ['ci', '--prefix', folder, '--ignore-scripts', '--no-audit', '--no-fund', '--registry', 'https://registry.npmjs.org'];
+  if (onWindows) {
+    const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    run(process.execPath, [npm, ...args]);
+  } else {
+    run('npm', args);
+  }
+}
+
 async function buildRelease() {
   await fs.mkdir(downloads, { recursive: true });
   await fs.mkdir(output, { recursive: true });
@@ -59,9 +95,6 @@ async function buildRelease() {
     const gxArchive = await fetch('wiigsc-1.1.zip',
       '1da88f26ae48afad0815c4399190d92a2941d44cada3566dd026749d76672e82',
       'https://github.com/modmii/WiiGSC/releases/download/1.1/WiiGSC.zip', stage);
-    const witZip = await fetch(`${witFolder}.zip`,
-      '049670558970f0cea2796d68e0ba1e48491474b5708bf12a95ab8a185f4e59c1',
-      `https://wit.wiimm.de/download/${witFolder}.zip`, stage);
     const electron = await fetch(electronZip,
       'e7677a96d51a3c6f4eb6b3d9fc68600f50720e31b9d9ce2f5afab1bbe091348d',
       `https://github.com/electron/electron/releases/download/${electronVersion}/${electronZip}`, stage);
@@ -74,18 +107,12 @@ async function buildRelease() {
     run('git', ['-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '-p0', '--directory=build/vendor/x-channel-manager-wii-main/src/lib/wad',
       'scripts/wiigsc-usb.patch'], { cwd: root });
     run(tar, ['-xf', gxArchive, '-C', stage, 'Loaders/USBLoaderGXForwarder.dol']);
-    run(tar, ['-xf', witZip, '-C', stage]);
+    await unpackWit(tar, stage);
     run(tar, ['-xf', electron, '-C', app]);
     await fs.rename(path.join(app, 'electron.exe'), path.join(app, 'Wii WBFS.exe'));
 
     await copyFiles(path.join(root, 'scripts'), vendor, ['package.json', 'package-lock.json']);
-    const npmArgs = ['ci', '--prefix', vendor, '--ignore-scripts', '--no-audit', '--no-fund', '--registry', 'https://registry.npmjs.org'];
-    if (onWindows) {
-      const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-      run(process.execPath, [npm, ...npmArgs]);
-    } else {
-      run('npm', npmArgs);
-    }
+    installBuildDependencies(vendor);
 
     const resources = path.join(app, 'resources');
     const frontend = path.join(resources, 'app');
@@ -118,7 +145,9 @@ async function buildRelease() {
       run(process.execPath, ['--test', path.join(__dirname, 'library.test.cjs')], {
         env: { ...process.env, WII_WBFS_TEST_WIT: path.join(tools, 'wit.exe') }
       });
-      run(process.execPath, [path.join(__dirname, 'smoke.cjs'), app, stage]);
+      const tests = path.join(__dirname, 'tests');
+      installBuildDependencies(tests);
+      run(process.execPath, [path.join(tests, 'smoke.cjs'), app, stage]);
     }
 
     const archive = path.join(stage, archiveName);
