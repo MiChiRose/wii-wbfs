@@ -51,7 +51,7 @@ async function main() {
     async function pick(button, title, selection, field) {
       await Promise.all([
         execFile('pwsh.exe', ['-NoProfile', '-File', path.join(__dirname, 'pick.ps1'),
-          '-OwnerId', String(app.process().pid), '-Title', title, '-Selection', selection], { timeout: 22000 }),
+          '-Title', title, '-Selection', selection], { timeout: 22000 }),
         el(button).click()
       ]);
       await page.waitForFunction(([id, value]) => document.getElementById(id).textContent === value, [field, selection], { timeout: 6000 });
