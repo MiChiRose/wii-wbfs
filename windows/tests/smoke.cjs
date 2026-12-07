@@ -153,6 +153,25 @@ async function main() {
     await el('run').click();
     await page.locator('#findings [data-result=error]').waitFor();
     assert.match(await el('findings').innerText(), /TEST\.raw/);
+    const opened = app.waitForEvent('window', { timeout: 12000 });
+    await el('open-library').click();
+    const desk = await opened;
+    desk.on('pageerror', error => errors.push(error.message));
+    await desk.locator('#status').getByText('Готово', {exact:true}).waitFor({timeout:12000});
+    await app.evaluate(({ dialog }, selected) => {
+      const original=dialog.showOpenDialog;
+      dialog.showOpenDialog=async()=>{dialog.showOpenDialog=original;return {canceled:false,filePaths:[selected]};};
+    },source);
+    await desk.locator('#library').click();
+    await desk.locator('#catalog').getByText('Second Game',{exact:true}).waitFor({timeout:12000});
+    await desk.locator('#search').fill('GBBE01');
+    await desk.locator('#catalog').getByRole('button',{name:'Подробнее'}).click();
+    await desk.getByRole('textbox',{name:'Своё название'}).fill('Тестовая версия');
+    await desk.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await desk.locator('#catalog').getByText('Тестовая версия',{exact:true}).waitFor();
+    await desk.getByRole('button',{name:'Перенос',exact:true}).click();
+    await desk.getByRole('heading',{name:'План переноса'}).waitFor();
+    await desk.close();
     assert.deepEqual(errors, []);
     console.log('Packaged Windows UI passed: 4 themes, persisted theme, help, 5 modes, native source/destination/file dialogs, SD and USB, doctor report.');
   } finally {

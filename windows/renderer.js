@@ -320,6 +320,7 @@ get('show-result').addEventListener('click', async () => {
   const error = await window.wii.showResult();
   if (error) setStatus(error, true);
 });
+get('open-library').addEventListener('click', () => window.wii.openLibrary());
 get('help').addEventListener('click', showHelp);
 function showHelp() {
   const wrapper = showPrompt('Быстрый старт', 'Выбери один из режимов в верхней панели.', [{ label: 'Понятно', primary: true }]);

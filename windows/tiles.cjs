@@ -51,14 +51,7 @@ function allocateID(ids, gameID) {
   throw new Error('Не осталось свободных кодов плиток.');
 }
 
-async function createTileBuilder({ key: file, root, source, assets, preferences, wit, signal, storage = 'sd' }) {
-  const key = await locateKey(file, root, source);
-  if (!key) return null;
-  const encoded = async name => (await fs.readFile(path.join(assets, name))).toString('base64');
-  const [base, forwarder, loader, script] = await Promise.all([
-    encoded('universal-base.wxd'), encoded(storage === 'usb' ? 'USBLoaderGXForwarder.dol' : 'USBLoaderGXForwarderSD.dol'),
-    encoded('loader-banner.wad'), fs.readFile(path.join(assets, 'tile-engine.js'), 'utf8')
-  ]);
+function loadEngine(script) {
   const sandbox = vm.createContext({
     nativeDigest(algorithm, data) {
       if (!['SHA-1', 'SHA-256'].includes(algorithm)) return '';
@@ -78,6 +71,18 @@ async function createTileBuilder({ key: file, root, source, assets, preferences,
     });
   }
 
+  return { sandbox, invoke };
+}
+
+async function createTileBuilder({ key: file, root, source, assets, preferences, wit, signal, storage = 'sd' }) {
+  const key = await locateKey(file, root, source);
+  if (!key) return null;
+  const encoded = async name => (await fs.readFile(path.join(assets, name))).toString('base64');
+  const [base, forwarder, loader, script] = await Promise.all([
+    encoded('universal-base.wxd'), encoded(storage === 'usb' ? 'USBLoaderGXForwarder.dol' : 'USBLoaderGXForwarderSD.dol'),
+    encoded('loader-banner.wad'), fs.readFile(path.join(assets, 'tile-engine.js'), 'utf8')
+  ]);
+  const { sandbox, invoke } = loadEngine(script);
   const standard = await invoke('prepareWiiBanner', loader, key);
   const template = loadTemplate(Buffer.from(standard, 'base64'));
   const channelIDs = new Map(Object.entries(preferences.ids ?? {}).filter(([game, id]) =>
@@ -125,4 +130,4 @@ function shortcutIdentity(wad) {
   return null;
 }
 
-module.exports = { createTileBuilder, readKey, allocateID, shortcutIdentity };
+module.exports = { createTileBuilder, readKey, locateKey, loadEngine, allocateID, shortcutIdentity };

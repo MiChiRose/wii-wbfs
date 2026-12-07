@@ -65,6 +65,14 @@ function setupHandlers(window) {
     });
   }
 
+  let library;
+  handle('open-library', () => {
+    if (active || library) return;
+    library = require('./desk/electron.cjs').libraryWindow(window, {
+      home: path.join(app.getPath('userData'),'Library'), wit: WIT, tiles: TILES
+    });
+    library.once('closed', () => { library = null; });
+  });
   handle('game-titles', async () => {
     titleRequest ??= gameTitles().catch(() => { titleRequest = null; return {}; });
     return titleRequest;
@@ -98,7 +106,7 @@ function setupHandlers(window) {
   });
 
   handle('run', async options => {
-    if (active) return { status: 'error', message: 'Дождись окончания операции.' };
+    if (library || active) return { status: 'error', message: 'Дождись окончания операции.' };
     const { mode, choice, selected } = options ?? {};
     const request = {
       ...state, mode, storage: options?.storage === 'usb' ? 'usb' : 'sd',

@@ -334,6 +334,9 @@ struct ConverterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 3) {
+                        Button { LibraryWindow.show() } label: { Label("Моя Wii", systemImage: "rectangle.grid.2x2") }
+                            .disabled(model.busy)
+                            .padding(.horizontal, 10)
                         sidebarTitle("Места")
                         place("Рабочий стол", icon: "desktopcomputer", directory: .desktopDirectory)
                         place("Загрузки", icon: "arrow.down.circle", directory: .downloadsDirectory)

@@ -126,6 +126,7 @@ async function buildRelease() {
     await copyFiles(__dirname, frontend, ['main.cjs', 'index.html', 'preload.cjs', 'renderer.js', 'ui.css',
       'images.cjs', 'library.cjs', 'tiles.cjs', 'gamecube-banner.cjs', 'saves.cjs', 'package.json', 'icon.png']);
     await copyFiles(path.join(root, 'Assets', 'Consoles'), path.join(frontend, 'media'), ['wii.png', 'gameCube.png', 'wiiU.png']);
+    await fs.cp(path.join(root,'desk'), path.join(frontend,'desk'), { recursive:true, filter: file => !file.endsWith('.test.cjs') });
     const witRoot = path.join(stage, witFolder);
     await copyFiles(path.join(witRoot, 'bin'), tools, ['wit.exe', 'cygwin1.dll', 'cygcrypto-1.1.dll', 'cygncursesw-10.dll', 'cygz.dll']);
     await copyFiles(path.join(channels, 'assets', 'wiigsc-v1.1'), tiles, ['universal-base.wxd', 'USBLoaderGXForwarderSD.dol']);
@@ -150,7 +151,7 @@ async function buildRelease() {
     { env: { ...process.env, NODE_PATH: path.join(vendor, 'node_modules') } });
 
     if (onWindows) {
-      run(process.execPath, ['--test', path.join(__dirname, 'library.test.cjs')], {
+      run(process.execPath, ['--test', path.join(__dirname, 'library.test.cjs'), path.join(root, 'desk', 'manager.test.cjs')], {
         env: { ...process.env, WII_WBFS_TEST_WIT: path.join(tools, 'wit.exe'), WII_WBFS_TEST_NOD: path.join(tools, 'nodtool.exe') }
       });
       const tests = path.join(__dirname, 'tests');

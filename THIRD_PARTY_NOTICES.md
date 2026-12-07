@@ -14,3 +14,5 @@ Wii WBFS is authored by Yura Menschikov and licensed under GPL-2.0-only.
 | esbuild (MIT) | Builds the JavaScriptCore bundle | [Source](https://github.com/evanw/esbuild/tree/v0.27.4) |
 | Electron 45.6.1 (MIT and bundled component licenses) | Windows desktop runtime | [Source](https://github.com/electron/electron/tree/v45.6.1) · `LICENSES.chromium.html` in the Windows archive |
 | Cygwin runtime and DLLs | Runtime for the Windows build of Wiimms ISO Tools | [Cygwin licensing and sources](https://cygwin.com/licensing.html) · [Wiimms ISO Tools Windows distribution](https://wit.wiimm.de/download.html) |
+
+The macOS library window uses the bundled Node.js 22.23.5 runtime. Its complete license is included in Library/Node-LICENSE. [Node.js source and component licenses](https://github.com/nodejs/node/tree/v22.23.5).
