@@ -89,6 +89,32 @@ async function main() {
       await el('storage').selectOption(storage);
       assert.equal(await el('storage-path').innerText(), folder);
     }
+    await el('tiles').uncheck();
+    for (const [id, title] of [['GAAE01', 'First Game'], ['GBBE01', 'Second Game']]) {
+      const folder = path.join(source, 'games', title + ' [' + id + ']');
+      await fs.mkdir(folder, { recursive: true });
+      const header = Buffer.alloc(0x8000);
+      header.write(id);
+      header.writeUInt32BE(0xc2339f3d, 0x1c);
+      header.write(title, 0x20);
+      await fs.writeFile(path.join(folder, 'game.iso'), header);
+    }
+    await tab('transfer').click();
+    await el('run').click();
+    const modal = page.locator('dialog[open]');
+    await modal.getByText('Игры для переноса', { exact: true }).waitFor();
+    assert.equal(await modal.locator('img').count(), 0);
+    await modal.getByRole('button', { name: 'Снять показанные' }).click();
+    assert.ok(await modal.getByRole('button', { name: 'Далее' }).isDisabled());
+    await modal.getByRole('searchbox').fill('gbbe01');
+    await modal.getByRole('button', { name: 'Выбрать показанные' }).click();
+    await modal.getByRole('searchbox').fill('');
+    assert.equal(await modal.locator('.choices input:checked').count(), 1);
+    await page.route('https://art.gametdb.com/**', route => route.fulfill({ status: 404, body: '' }));
+    await modal.getByLabel('Обложки GameTDB').check();
+    await modal.getByRole('button', { name: 'Далее' }).click();
+    await el('show-result').waitFor();
+    assert.deepEqual(await fs.readdir(path.join(destination, 'games')), ['Second Game [GBBE01]']);
     await tab('doctor').click();
     await pick('source-file', 'Выбери образ игры или карту памяти (.raw)', sample, 'source-path');
     await el('run').click();

@@ -89,6 +89,7 @@ struct MissingTileKey: LocalizedError {
 struct CardGameChoice: Identifiable, Sendable {
     let id: String
     let title: String
+    let platform: String
     var bytes: Int64
 }
 
@@ -1801,12 +1802,12 @@ struct Batch {
             let pendingTile: Int64 = generated.contains(tile.id) ? 18 * 1024 * 1024 : 0
             let bytes = written + pendingTile
             unique[tile.id] = CardGameChoice(id: tile.id, title: tile.title,
-                                            bytes: bytes > 0 ? bytes + 256 * 1024 : 0)
+                                            platform: tile.gameCube ? "GameCube" : "Wii", bytes: bytes > 0 ? bytes + 256 * 1024 : 0)
         }
         let games = unique.values.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         let active = selected.map { $0.intersection(unique.keys) } ?? Set(unique.keys)
         let prompt = CardSpacePrompt(games: games, available: available, additional: additional, selected: active)
-        if prompt.required(for: active) > available { throw prompt }
+        if (selected == nil && !games.isEmpty) || prompt.required(for: active) > available { throw prompt }
     }
 
     private func extractBanner(from disc: URL, in staging: URL) throws -> Data {

@@ -1054,6 +1054,8 @@ private struct GameDoctorSheet: View {
 private struct CardSpaceSheet: View {
     private final class Selection: ObservableObject {
         @Published var ids: Set<String>
+        @Published var query = ""
+        @Published var showCovers = false
 
         init(_ ids: Set<String>) { self.ids = ids }
     }
@@ -1063,6 +1065,10 @@ private struct CardSpaceSheet: View {
     let onContinue: (Set<String>) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var selection: Selection
+
+    private var visibleGames: [CardGameChoice] {
+        prompt.games.filter { selection.query.isEmpty || "\($0.title) \($0.id) \($0.platform)".localizedCaseInsensitiveContains(selection.query) }
+    }
 
     init(prompt: CardSpacePrompt, palette: Palette, onContinue: @escaping (Set<String>) -> Void) {
         self.prompt = prompt
@@ -1076,7 +1082,7 @@ private struct CardSpaceSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("На карте не хватает места")
+            Text(prompt.required(for: prompt.selected) > prompt.available ? "На карте не хватает места" : "Игры для переноса")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Text("Выбери игры, которые хочешь перенести. Сними галочки с остальных.")
@@ -1090,7 +1096,19 @@ private struct CardSpaceSheet: View {
             }
             .font(.callout.monospacedDigit())
 
-            List(prompt.games) { game in
+            HStack {
+                TextField("Поиск по названию, ID или консоли", text: $selection.query)
+                Toggle("Обложки GameTDB", isOn: $selection.showCovers).toggleStyle(.checkbox)
+            }
+            HStack {
+                Button("Выбрать показанные") { selection.ids.formUnion(visibleGames.map(\.id)) }
+                Button("Снять показанные") { selection.ids.subtract(visibleGames.map(\.id)) }
+                Spacer()
+                Text("Выбрано игр: \(selection.ids.count)")
+            }
+            .font(.callout)
+
+            List(visibleGames) { game in
                 Toggle(isOn: Binding(
                     get: { selection.ids.contains(game.id) },
                     set: { checked in
@@ -1099,7 +1117,23 @@ private struct CardSpaceSheet: View {
                     }
                 )) {
                     HStack {
-                        Text(game.title)
+                        if selection.showCovers {
+                            let region = game.id.dropFirst(3).first
+                            let language = region == "E" ? "US" : region == "J" ? "JA" : "EN"
+                            AsyncImage(url: URL(string: "https://art.gametdb.com/wii/cover/\(language)/\(game.id).png")) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFit()
+                                } else {
+                                    Image(systemName: "opticaldisc").foregroundStyle(palette.muted)
+                                }
+                            }
+                            .frame(width: 36, height: 50)
+                            .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading) {
+                            Text(game.title)
+                            Text("\(game.platform) · \(game.id)").font(.caption).foregroundStyle(palette.muted)
+                        }
                         Spacer(minLength: 12)
                         Text(game.bytes == 0 ? "Уже на карте" : storage(game.bytes))
                             .monospacedDigit()

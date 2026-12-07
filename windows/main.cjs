@@ -98,7 +98,7 @@ function setupHandlers(window) {
     const wit = createWit(WIT, signal);
     try {
       const result = await runLibrary(request, {
-        wit, signal,
+        wit, signal, nodtool: path.join(RESOURCES, 'wit', 'nodtool.exe'),
         progress: (done, total, label) => window.webContents.send('progress', { done, total, label }),
         makeTileBuilder: (key, root, source, storage) =>
           createTileBuilder({ key, root, source, assets: TILES, storage, preferences, wit, signal })

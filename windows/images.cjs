@@ -4,6 +4,8 @@ const { saveNote, inspectSave } = require('./saves.cjs');
 const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const { createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 
@@ -70,16 +72,49 @@ async function readAt(handle, length, offset = 0) {
 async function readHeader(file) {
   const handle = await fs.open(file, 'r');
   try {
-    const header = await readAt(handle, 96);
+    let decodedSize;
+    if (extension(file) === '.rvz') {
+      const prefix = await readAt(handle, 0x58);
+      const digest = createHash('sha1').update(prefix.subarray(0, 0x34)).digest();
+      if (!prefix.subarray(0, 4).equals(Buffer.from([0x52, 0x56, 0x5a, 1])) ||
+          !digest.equals(prefix.subarray(0x34, 0x48)) ||
+          prefix.readBigUInt64BE(0x2c) !== BigInt((await handle.stat()).size)) {
+        throw new Error('Повреждён или неполон заголовок RVZ.');
+      }
+      decodedSize = Number(prefix.readBigUInt64BE(0x24));
+      if (decodedSize < 0x440 || decodedSize > 8511160320) throw new Error('Недопустимый размер диска в RVZ.');
+    }
+    const header = await readAt(handle, 96, decodedSize ? 0x58 : 0);
     const id = header.subarray(0, 6).toString('ascii');
     const gameCube = header.readUInt32BE(28) === GAMECUBE_MAGIC;
     if (!GAME_ID.test(id) || (!gameCube && header.readUInt32BE(24) !== WII_MAGIC)) {
       throw new Error('Файл не распознан как образ диска Wii или GameCube.');
     }
     const title = header.subarray(32).toString('utf8').split('\0')[0].trim();
-    return { id, title, kind: gameCube ? 'gc' : 'wii', disc: gameCube ? header[6] : 0 };
+    return { id, title, decodedSize, kind: gameCube ? 'gc' : 'wii', disc: gameCube ? header[6] : 0 };
   } finally {
     await handle.close();
+  }
+}
+
+async function withISO(image, { nodtool, signal }, use) {
+  if (image.ext !== '.rvz') return use(image);
+  if (!nodtool) throw new Error('В комплекте приложения отсутствует конвертер RVZ.');
+  check(signal);
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'wii-wbfs-rvz-'));
+  try {
+    const disk = await fs.statfs(scratch);
+    if (disk.bavail * disk.bsize < image.decodedSize) throw new Error('Для распаковки RVZ освободи место на диске временных файлов.');
+    const file = path.join(scratch, 'game.iso');
+    const args = ['convert'];
+    if (image.kind === 'wii') args.push('--encrypt');
+    await exec(nodtool, [...args, image.file, file], { signal, windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+    const decoded = await readHeader(file);
+    if (image.decodedSize !== (await fs.stat(file)).size || decoded.id !== image.id ||
+        decoded.kind !== image.kind || decoded.disc !== image.disc) throw new Error('Результат распаковки отличается от заголовка RVZ.');
+    return await use({ ...image, file, sizes: [image.decodedSize], ext: '.iso' });
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -160,8 +195,8 @@ async function describe(entry, wit) {
   const ext = extension(entry.file);
   if (partNumber(entry.file)) throw new Error('Рядом с частью отсутствует основной файл .wbfs.');
   if (ext === '.wfbs' || ext === '.vbfs') throw new Error('Проверь расширение. Для готового образа Wii используется .wbfs.');
-  if (!['.iso', '.gcm', '.wbfs'].includes(ext) || entry.file.toLowerCase().endsWith('.nkit.iso')) {
-    return { ...entry, skip: 'Для проверки и подготовки нужен обычный ISO, GCM для GameCube или WBFS.' };
+  if (!['.iso', '.gcm', '.wbfs', '.rvz'].includes(ext) || entry.file.toLowerCase().endsWith('.nkit.iso')) {
+    return { ...entry, skip: 'Для проверки и подготовки нужен ISO, RVZ, GCM для GameCube или WBFS.' };
   }
   if (ext === '.wbfs') {
     const sizes = await wbfsSize(entry);
@@ -241,7 +276,8 @@ async function verify(image, wit, signal) {
   return 'Wii · Контрольные суммы игрового раздела совпали.';
 }
 
-async function diagnose(selection, wit, { progress = () => {}, signal } = {}) {
+async function diagnose(selection, wit, context = {}) {
+  const { progress = () => {}, signal } = context;
   const { root, files, images } = await imageEntries(selection, signal);
   if (extension(selection) === '.raw' || path.basename(selection).toLowerCase() === 'saves') {
     const raw = files.filter(file => extension(file) === '.raw');
@@ -272,7 +308,7 @@ async function diagnose(selection, wit, { progress = () => {}, signal } = {}) {
       if ('EJK'.includes(image.id[3])) notes.push('Регион NTSC. На европейской Wii может потребоваться настройка видеорежима.');
       if (/^(SOU|RZT|SP2)/.test(image.id)) notes.push('Для игры нужен Wii MotionPlus или Wii Remote Plus.');
       if (image.sizes.some(size => size > FAT32_LIMIT)) notes.push('Образ превышает предел размера файла FAT32.');
-      const text = await verify(image, wit, signal);
+      const text = await withISO(image, context, decoded => verify(decoded, wit, signal));
       if (image.kind === 'gc') {
         const note = await saveNote(image);
         if (note) notes.push(note);
@@ -287,4 +323,4 @@ async function diagnose(selection, wit, { progress = () => {}, signal } = {}) {
   return findings;
 }
 
-module.exports = { FAT32_LIMIT, check, createWit, describe, diagnose, extension, imageEntries, partNumber, stem, verify };
+module.exports = { FAT32_LIMIT, check, createWit, describe, diagnose, extension, imageEntries, partNumber, stem, verify, withISO };
