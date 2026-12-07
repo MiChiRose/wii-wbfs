@@ -44,6 +44,16 @@ async function copyFiles(from, to, entries) {
   for (const entry of entries) await fs.copyFile(path.join(from, entry), path.join(to, entry));
 }
 
+function installBuildDependencies(folder) {
+  const args = ['ci', '--prefix', folder, '--ignore-scripts', '--no-audit', '--no-fund', '--registry', 'https://registry.npmjs.org'];
+  if (onWindows) {
+    const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    run(process.execPath, [npm, ...args]);
+  } else {
+    run('npm', args);
+  }
+}
+
 async function buildRelease() {
   await fs.mkdir(downloads, { recursive: true });
   await fs.mkdir(output, { recursive: true });
@@ -79,13 +89,7 @@ async function buildRelease() {
     await fs.rename(path.join(app, 'electron.exe'), path.join(app, 'Wii WBFS.exe'));
 
     await copyFiles(path.join(root, 'scripts'), vendor, ['package.json', 'package-lock.json']);
-    const npmArgs = ['ci', '--prefix', vendor, '--ignore-scripts', '--no-audit', '--no-fund', '--registry', 'https://registry.npmjs.org'];
-    if (onWindows) {
-      const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-      run(process.execPath, [npm, ...npmArgs]);
-    } else {
-      run('npm', npmArgs);
-    }
+    installBuildDependencies(vendor);
 
     const resources = path.join(app, 'resources');
     const frontend = path.join(resources, 'app');
@@ -118,7 +122,9 @@ async function buildRelease() {
       run(process.execPath, ['--test', path.join(__dirname, 'library.test.cjs')], {
         env: { ...process.env, WII_WBFS_TEST_WIT: path.join(tools, 'wit.exe') }
       });
-      run(process.execPath, [path.join(__dirname, 'smoke.cjs'), app, stage]);
+      const tests = path.join(__dirname, 'tests');
+      installBuildDependencies(tests);
+      run(process.execPath, [path.join(tests, 'smoke.cjs'), app, stage]);
     }
 
     const archive = path.join(stage, archiveName);

@@ -2,7 +2,7 @@
 /build/
 /dist/
 /.swiftpm/
-/node_modules/
+node_modules/
 *.app/
 *.iso
 *.wbfs
