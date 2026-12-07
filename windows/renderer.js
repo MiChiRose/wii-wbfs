@@ -5,12 +5,13 @@ const modes = {
   prepare: ['Подготовка игр', 'Собери папку с играми Wii и GameCube для своей консоли.', 'Преобразовать'],
   tiles: ['Плитки для Wii', 'Создай плитки или обнови картинки GameCube в готовой папке с играми.', 'Создать плитки'],
   transfer: ['На SD-карту', 'Перенеси готовую библиотеку на SD-карту или USB-накопитель.', 'Скопировать на карту'],
-  sync: ['Обновить SD', 'Добавь новые игры или обнови выбранные файлы на карте.', 'Обновить карту'],
+  sync: ['Игры на карте', 'Проверь игру или освободи место на подключённой карте.', 'Обновить карту'],
   doctor: ['Игровой доктор', 'Выбери папку с играми, папку saves или отдельную карту памяти (.raw).', 'Проверить']
 };
 const prompts = get('prompt');
 const tabButtons = [...document.querySelectorAll('[data-mode]')];
 let paths = {};
+let currentCard = null, importing = false;
 let mode = 'prepare';
 let busy = false;
 let folderResult = false;
@@ -34,6 +35,12 @@ function draw() {
   for (const button of tabButtons) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   const file = mode === 'doctor';
   const card = mode === 'transfer' || mode === 'sync';
+  const installed = mode === 'sync';
+  get('installed').hidden = !installed;
+  get('locations').hidden = installed;
+  get('run').hidden = installed && !importing;
+  get('card-import').textContent = importing ? 'К списку игр' : 'Добавить игры…';
+  for (const id of ['card-import','card-refresh','card-choice']) get(id).disabled = busy;
   get('location-title').textContent = file ? 'Что проверить' : 'Папки';
   get('source-label').textContent = file ? 'Образ, сохранения или папка' : mode === 'transfer' || mode === 'tiles' ? 'Готовая папка' : 'Исходная папка';
   get('source-file').hidden = !file;
@@ -42,14 +49,14 @@ function draw() {
   showPath('source-path', paths.source, file ? 'Файл или папка с играми' : 'Папка с играми');
   showPath('destination-path', paths.destination, card ? 'Корень карты или USB-накопителя' : 'Рядом с исходной папкой');
   showPath('key-path', paths.key, 'Приложение ищет его и на карте');
-  get('options').hidden = file;
+  get('options').hidden = file || (installed && !importing);
   get('verify-row').hidden = mode !== 'prepare';
   get('tiles-row').hidden = mode === 'tiles';
   get('storage-row').hidden = mode === 'prepare' && !get('tiles').checked;
   get('storage').disabled = busy;
   get('storage-path').textContent = get('storage').value === 'usb' ? 'wad/Wii Game Tiles USB/' : 'wad/Wii Game Tiles/';
   get('key-row').hidden = mode !== 'tiles' && !get('tiles').checked;
-  get('run').disabled = busy || !paths.source || (card && !paths.destination);
+  get('run').disabled = busy || !paths.source || (card && !(installed ? currentCard : paths.destination));
   get('cancel').hidden = !busy;
   get('progress').hidden = !busy;
   get('show-result').hidden = busy || !folderResult;
@@ -260,7 +267,7 @@ async function run(extra = {}) {
   let result;
   try {
     result = await window.wii.run({
-      mode, storage: get('storage').value, verify: get('verify').checked, tiles: get('tiles').checked, ...extra
+      mode, cardID: currentCard?.id, storage: get('storage').value, verify: get('verify').checked, tiles: get('tiles').checked, ...extra
     });
   } catch (error) {
     result = { status: 'error', message: error.message };
@@ -270,6 +277,7 @@ async function run(extra = {}) {
   draw();
   switch (result.status) {
     case 'done':
+      if (mode === 'sync') { importing = false; draw(); loadInstalled(); }
       setStatus(`Готово. Записано образов: ${result.written} · Пропущено: ${result.preserved} · Плиток: ${result.tiles}.`);
       break;
     case 'diagnosed': {
@@ -304,9 +312,11 @@ async function run(extra = {}) {
 for (const button of tabButtons) {
   button.addEventListener('click', () => {
     mode = button.dataset.mode;
+    importing = false;
     folderResult = false;
     get('findings-section').hidden = true;
-    setStatus('Выбери исходные файлы и место назначения.');
+    setStatus(mode === 'sync' ? '' : 'Выбери исходные файлы и место назначения.');
+    if (mode === 'sync') loadInstalled();
     draw();
   });
 }

@@ -7,6 +7,7 @@
   <title>Wii WBFS</title>
   <link rel="stylesheet" href="ui.css">
   <script src="renderer.js" defer></script>
+  <script src="card-ui.js" defer></script>
 </head>
 <body data-theme="wii">
   <aside class="sidebar">
@@ -30,11 +31,16 @@
           <button data-mode="prepare">Подготовить игры</button>
           <button data-mode="tiles">Только плитки</button>
           <button data-mode="transfer">На SD-карту</button>
-          <button data-mode="sync">Обновить SD</button>
+          <button data-mode="sync" hidden>Обновить SD</button>
           <button data-mode="doctor">Игровой доктор</button>
         </nav>
 
-        <section aria-labelledby="location-title">
+        <section id="installed" hidden>
+          <div class="location"><h2 id="card-name">Игры на карте</h2><select id="card-choice" aria-label="Карта" hidden></select></div>
+          <div class="buttons"><button id="card-refresh">Обновить список</button><button id="card-import">Добавить игры…</button></div>
+          <p id="card-count" role="status"></p><div id="installed-games" class="card"></div>
+        </section>
+        <section id="locations" aria-labelledby="location-title">
           <h2 id="location-title">Папки</h2>
           <div class="card">
             <div class="location">

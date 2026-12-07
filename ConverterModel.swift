@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import DiskArbitration
 import Foundation
 
 struct MountedDrive: Identifiable, Equatable, Sendable {
@@ -9,7 +10,27 @@ struct MountedDrive: Identifiable, Equatable, Sendable {
     let readOnly: Bool
     let network: Bool
 
+    var cardID: String? = nil
     var id: String { url.path }
+
+    private static func cardIdentity(at url: URL, name: String, local: Bool) -> String? {
+        guard local, let session = DASessionCreate(nil),
+              let disk = DADiskCreateFromVolumePath(nil, session, url as CFURL),
+              let info = DADiskCopyDescription(disk) as? [String: Any] else { return nil }
+        let media = [kDADiskDescriptionDeviceProtocolKey, kDADiskDescriptionDeviceModelKey,
+                     kDADiskDescriptionMediaNameKey].compactMap { info[$0 as String] as? String }
+            .joined(separator: " ").lowercased()
+        let sd = media.contains("secure digital") || media.contains("card reader") || media.contains("sdxc") || media.contains("sdhc")
+        let named = name.range(of: #"(?i)(^|[^a-z])(micro)?sd(hc|xc)?($|[^a-z])"#, options: .regularExpression) != nil
+        let layout = ["games", "wbfs", "apps/nintendont", "apps/usbloader_gx"].contains { component in
+            var dir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.appendingPathComponent(component).path, isDirectory: &dir) && dir.boolValue
+        }
+        guard sd || named || layout else { return nil }
+        let uuid = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        guard let diskName = DADiskGetBSDName(disk) else { return nil }
+        return (uuid ?? name) + ":" + String(cString: diskName)
+    }
 
     var detail: String {
         if readOnly { return "Только чтение" }
@@ -37,10 +58,12 @@ struct MountedDrive: Identifiable, Equatable, Sendable {
                   values?.volumeIsInternal != true,
                   url.path.hasPrefix("/Volumes/") || values?.volumeIsLocal == false,
                   seen.insert(url.path).inserted else { return nil }
-            return MountedDrive(url: url, name: values?.volumeName ?? url.lastPathComponent,
+            let name = values?.volumeName ?? url.lastPathComponent
+            return MountedDrive(url: url, name: name,
                                 freeBytes: values?.volumeAvailableCapacity,
                                 readOnly: values?.volumeIsReadOnly == true,
-                                network: values?.volumeIsLocal == false)
+                                network: values?.volumeIsLocal == false,
+                                cardID: cardIdentity(at: url, name: name, local: values?.volumeIsLocal == true))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
@@ -60,10 +83,36 @@ final class ConverterModel: ObservableObject {
 
     @Published var mode: BatchMode = .prepare {
         didSet {
+            if oldValue != mode { importingToCard = false }
             updateOutputPlan()
             clearMessage()
         }
     }
+    @Published var cardWorking = false
+    @Published private(set) var activeCardID: String?
+    @Published private(set) var importingToCard = false
+    var cards: [MountedDrive] { drives.filter { $0.cardID != nil } }
+    var activeCard: MountedDrive? { cards.first { $0.cardID == activeCardID } }
+
+    func focusCard(_ drive: MountedDrive) {
+        guard !busy, drive.cardID != nil else { return }
+        activeCardID = drive.cardID
+        importingToCard = false
+        mode = .sync
+        setParent(drive.url)
+    }
+
+    func startCardImport(_ drive: MountedDrive) {
+        guard !busy, activeCard?.cardID == drive.cardID, let picked = pickFolder(
+            title: "Выбери папку с новыми играми", start: nil, canCreate: false
+        ) else { return }
+        setSource(picked)
+        setParent(drive.url)
+        importingToCard = true
+    }
+
+    func showInstalled() { if !busy { importingToCard = false; clearMessage() } }
+
     @Published var syncTiles = true {
         didSet { clearMessage() }
     }
@@ -129,7 +178,7 @@ final class ConverterModel: ObservableObject {
         keyFile = preferences.string(forKey: "wiiKeyFilePath").map { URL(fileURLWithPath: $0) }
     }
 
-    var busy: Bool { runID != nil }
+    var busy: Bool { runID != nil || cardWorking }
     var hasKeyFile: Bool {
         WiiTileBuilder.locateKey(on: mode.writesToCard ? transferParent : nil, in: source, saved: keyFile,
                                  mountedVolumes: drives.filter { !$0.network }.map(\.url)) != nil
@@ -175,6 +224,15 @@ final class ConverterModel: ObservableObject {
         Task {
             let found = await Task.detached(priority: .userInitiated, operation: scan).value
             drives = found
+            if activeCard == nil {
+                activeCardID = cards.first?.cardID
+                importingToCard = false
+                if mode == .sync {
+                    if runID != nil { cancel() }
+                    if let card = activeCard { setParent(card.url) }
+                    else { mode = .prepare }
+                }
+            }
             driveScanInProgress = false
             hasScannedDrives = true
             if !busy { updateOutputPlan() }

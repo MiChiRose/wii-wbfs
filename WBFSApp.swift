@@ -246,10 +246,26 @@ struct ConverterView: View {
                         VStack(alignment: .leading, spacing: 25) {
                             pageTitle
                             operationPicker
-                            locations
+                            if model.mode == .sync, let card = model.activeCard {
+                                if model.importingToCard {
+                                    HStack {
+                                        Text(model.source?.lastPathComponent ?? "").bold()
+                                        Image(systemName: "arrow.right")
+                                        Text(card.name)
+                                        Spacer()
+                                        Button("К списку игр") { model.showInstalled() }.disabled(model.busy)
+                                    }
+                                    tileOptions
+                                } else {
+                                    InstalledCardView(model: model, card: card, palette: palette)
+                                        .id(card.cardID)
+                                }
+                            } else {
+                                locations
+                            }
                             if model.mode == .localize {
                                 localizationOptions
-                            } else if model.mode != .doctor {
+                            } else if model.mode != .doctor && model.mode != .sync {
                                 tileOptions
                             }
                         }
@@ -265,7 +281,7 @@ struct ConverterView: View {
                     }
                 }
                 Rectangle().fill(palette.line).frame(height: 1)
-                footer
+                if model.mode != .sync || model.importingToCard { footer }
             }
             .frame(minWidth: 0, maxWidth: .infinity)
             .background { ThemeBackdrop(palette: palette) }
@@ -372,15 +388,16 @@ struct ConverterView: View {
                                 PlaceButton(
                                     title: drive.name, detail: drive.detail,
                                     icon: drive.network ? "network" : "externaldrive",
-                                    active: sourceIsOn(drive.url), palette: palette.sidebar
+                                    active: model.mode == .sync ? drive.cardID != nil && drive.cardID == model.activeCardID : sourceIsOn(drive.url), palette: palette.sidebar
                                 ) {
-                                    model.selectSource(startingAt: drive.url)
+                                    if drive.cardID != nil { model.focusCard(drive) }
+                                    else { model.selectSource(startingAt: drive.url) }
                                 }
                                 .disabled(model.busy)
                                 .contextMenu {
                                     Button("Выбрать папку с играми…") { model.selectSource(startingAt: drive.url) }
                                         .disabled(model.busy)
-                                    if model.mode.writesToCard {
+                                    if model.mode == .transfer {
                                         Button("Переносить на этот накопитель") { model.setParent(drive.url) }
                                             .disabled(drive.readOnly || model.busy)
                                     } else if model.mode == .prepare || (model.mode == .localize && model.applyRussianPatch) {
@@ -444,6 +461,7 @@ struct ConverterView: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 7) {
                 let title = switch model.mode {
+                case .sync: "Игры на карте"
                 case .doctor: "Игровой доктор"
                 case .localize: "Русификаторы"
                 default: "Подготовка игр"
@@ -453,6 +471,7 @@ struct ConverterView: View {
                     .tracking(-1.1)
                     .accessibilityAddTraits(.isHeader)
                 let subtitle = switch model.mode {
+                case .sync: model.activeCard?.name ?? ""
                 case .doctor: "Проверка образов Wii и GameCube перед переносом."
                 case .localize: "Проверка русского языка и установка перевода в отдельную копию."
                 default: "Конвертация образов и создание плиток для меню Wii."
@@ -499,7 +518,7 @@ struct ConverterView: View {
 
     private func modeRow(_ modes: [BatchMode]) -> some View {
         HStack(spacing: 4) {
-            ForEach(modes, id: \.self) { mode in
+            ForEach(modes.filter { $0 != .sync || !model.cards.isEmpty }, id: \.self) { mode in
                 let title = switch mode {
                 case .prepare: "Подготовить игры"
                 case .tilesOnly: "Только плитки"
@@ -510,7 +529,8 @@ struct ConverterView: View {
                 }
                 let selected = model.mode == mode
                 Button {
-                    model.mode = mode
+                    if mode == .sync, let card = model.activeCard { model.focusCard(card) }
+                    else { model.mode = mode }
                 } label: {
                     Text(title)
                         .font(.system(size: 13, weight: .medium))
@@ -536,7 +556,7 @@ struct ConverterView: View {
         case .prepare: "Принимает ISO, WBFS и RVZ и собирает готовые игры в отдельную папку."
         case .tilesOnly: "Добавляет WAD в wad/\(model.tileStorage.folderName) внутри готовой папки. Образы остаются на месте."
         case .transfer: "Копирует готовые игры и WAD в корень выбранного накопителя."
-        case .sync: "Принимает ISO, WBFS и RVZ, добавляет новые игры и обновляет изменившиеся файлы на карте."
+        case .sync: "Выбери игру для проверки или удаления."
         case .doctor: "Можно проверить отдельный образ, готовую папку или всю SD-карту."
         case .localize: "Поддерживается Skyward Sword для Wii в версиях PAL и NTSC-U."
         }
