@@ -9,15 +9,37 @@ final class LibraryWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavigati
     private let root = Bundle.main.resourceURL!.appendingPathComponent("Library/desk")
     private var page: URL { root.appendingPathComponent("index.html") }
 
-    static func show() {
-        let controller = LibraryWindow()
-        controller.present()
+    enum Tool: String, CaseIterable {
+        case plan, storage, history
+
+        var title: String {
+            switch self {
+            case .plan: "План переноса"
+            case .storage: "Накопители и сохранения"
+            case .history: "История переносов"
+            }
+        }
     }
 
-    private func present() {
+    private let libraryRoot: URL?
+
+    private init(libraryRoot: URL?) {
+        self.libraryRoot = libraryRoot
+        super.init()
+    }
+
+    static func show(_ tool: Tool, libraryRoot: URL?) {
+        let controller = LibraryWindow(libraryRoot: libraryRoot)
+        controller.present(tool)
+    }
+
+    private func present(_ tool: Tool) {
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "library")
+        config.userContentController.addUserScript(WKUserScript(
+            source: "window.libraryTool = '\(tool.rawValue)';",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
@@ -25,7 +47,7 @@ final class LibraryWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavigati
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 700, height: 500)
         window.delegate = self
-        window.title = "Моя Wii"
+        window.title = tool.title
         window.contentView = web
         window.center()
         web.loadFileURL(page, allowingReadAccessTo: root)
@@ -49,7 +71,7 @@ final class LibraryWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavigati
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.standardizedFileURL == page.standardizedFileURL,
-              let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else {
+              let body = message.body as? [String: Any], var cmd = body["cmd"] as? String else {
             replyHandler(nil, "Недопустимое окно."); return
         }
         var arg = body["arg"] as? [String: Any] ?? [:]
@@ -60,7 +82,13 @@ final class LibraryWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavigati
             NSPasteboard.general.setString(String((arg["text"] as? String ?? "").prefix(16000)), forType: .string)
             replyHandler(NSNull(), nil); return
         }
-        if cmd == "attach" || cmd == "key" {
+        if cmd == "mainLibrary" {
+            var isDirectory: ObjCBool = false
+            guard let libraryRoot, FileManager.default.fileExists(atPath: libraryRoot.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { replyHandler(NSNull(), nil); return }
+            cmd = "attach"
+            arg = ["root": libraryRoot.path, "role": "library"]
+        } else if cmd == "attach" || cmd == "key" {
             let panel = NSOpenPanel()
             panel.canChooseDirectories = cmd == "attach"
             panel.canChooseFiles = cmd == "key"

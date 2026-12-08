@@ -73,21 +73,46 @@ function setupHandlers(window) {
     });
     library.once('closed', () => { library = null; });
   });
+  const cardTools = require('./cards.cjs');
+  const { cardAction } = require('./desk/card.cjs');
+  let connectedCards = [];
+  handle('cards', async () => {
+    connectedCards = await cardTools.discover();
+    return connectedCards;
+  });
+  window.hookWindowMessage(0x219, () => window.webContents.send('cards-changed'));
+  handle('card-action', async (action, id, arg = {}) => {
+    if (active || library) throw Error('Дождись окончания операции.');
+    const writing = action === 'remove' || action === 'check';
+    const ctl = new AbortController();
+    if (writing) active = ctl;
+    try {
+      const cards = writing ? await cardTools.discover() : connectedCards;
+      const card = cards.find(c => c.id === id);
+      if (!card) throw Error('Карта отключена.');
+      return await cardAction({wit: WIT, tiles: TILES}, action, card.root, arg, ctl.signal);
+    } finally {
+      if (writing) {
+        active = null;
+        if (closeAfterCancel) setImmediate(() => window.close());
+      }
+    }
+  });
   handle('game-titles', async () => {
     titleRequest ??= gameTitles().catch(() => { titleRequest = null; return {}; });
     return titleRequest;
   });
   handle('state', () => ({ ...state }));
   handle('pick', async (field, file = false) => {
-    if (active || !['source', 'destination', 'key'].includes(field)) return { ...state };
+    if (active || !['source', 'destination', 'key', 'import'].includes(field)) return { ...state };
     const properties = field === 'key' || (field === 'source' && file) ? ['openFile'] : ['openDirectory'];
     const titles = { source: file ? 'Выбери образ игры или карту памяти (.raw)' : 'Выбери папку с играми',
-      destination: 'Выбери папку или накопитель', key: 'Выбери keys.bin' };
+      import: 'Выбери папку с новыми играми', destination: 'Выбери папку или накопитель', key: 'Выбери keys.bin' };
     const selected = await dialog.showOpenDialog(window, {
       title: titles[field], properties,
       ...(field === 'key' ? { filters: [{ name: 'Ключ BootMii', extensions: ['bin'] }] } : {})
     });
-    if (selected.canceled) return { ...state };
+    if (selected.canceled) return field === 'import' ? null : { ...state };
     const location = selected.filePaths[0];
     try {
       if (field === 'key') {
@@ -96,7 +121,7 @@ function setupHandlers(window) {
         preferences.key = location;
         await savePreferences();
       } else {
-        state[field] = location;
+        state[field === 'import' ? 'source' : field] = location;
         if (field === 'source') lastResult = null;
       }
       return { ...state };
@@ -108,9 +133,14 @@ function setupHandlers(window) {
   handle('run', async options => {
     if (library || active) return { status: 'error', message: 'Дождись окончания операции.' };
     const { mode, choice, selected } = options ?? {};
+    let cardTarget;
+    if (mode === 'sync') {
+      cardTarget = (await cardTools.discover()).find(c => c.id === options.cardID);
+      if (!cardTarget) return {status:'error', message:'Подключи выбранную карту.'};
+    }
     const request = {
       ...state, mode, storage: options?.storage === 'usb' ? 'usb' : 'sd',
-      destination: mode === 'prepare' ? state.destination ?? (state.source && path.dirname(state.source)) : state.destination,
+      destination: mode === 'prepare' ? state.destination ?? (state.source && path.dirname(state.source)) : cardTarget?.root ?? state.destination,
       createTiles: options?.tiles === true, verifyImages: options?.verify === true,
       choice: ['new', 'merge'].includes(choice) ? choice : undefined,
       selected: Array.isArray(selected) ? selected.filter(id => typeof id === 'string' && /^(wii|gc):[A-Z0-9]{6}$/.test(id)).slice(0, 10_000) : undefined

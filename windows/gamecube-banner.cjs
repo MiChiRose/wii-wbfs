@@ -124,4 +124,4 @@ function personalize(template, disc) {
   }
   return Buffer.concat(chunks);
 }
-module.exports = { loadTemplate, personalize };
+module.exports = { loadTemplate, personalize, discArt };

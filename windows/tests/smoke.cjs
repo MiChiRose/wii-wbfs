@@ -41,13 +41,43 @@ async function main() {
     await page.locator('dialog[open] ol li').first().waitFor();
     await page.getByRole('button', { name: 'Понятно' }).click();
     assert.equal(await el('prompt').isVisible(), false);
-    const headings = { tiles: 'Плитки для Wii', transfer: 'На SD-карту', sync: 'Обновить SD', doctor: 'Игровой доктор', prepare: 'Подготовка игр' };
+    const headings = { tiles: 'Плитки для Wii', doctor: 'Игровой доктор', prepare: 'Подготовка игр' };
     for (const [mode, heading] of Object.entries(headings)) {
       await tab(mode).click();
       assert.equal(await el('heading').innerText(), heading);
       assert.equal(await tab(mode).getAttribute('aria-pressed'), 'true');
     }
 
+    // Supply the mounted-volume inventory to the native process. All card files
+    // and all renderer/IPC actions below still go through the production paths.
+    const mockRoot = path.join(scratch, 'WII-SD');
+    const mockGame = path.join(mockRoot, 'games', 'I-Ninja [GNJEAF]');
+    await fs.mkdir(mockGame, { recursive: true });
+    await fs.writeFile(path.join(mockGame, 'game.iso'), Buffer.alloc(128));
+    await app.evaluate(({app}, root) => {
+      const provider = process.getBuiltinModule('module').createRequire(app.getAppPath() + '/main.cjs')('./cards.cjs');
+      provider.discover = async () => [{id:'fixture-card',root,name:'WII-SD'}];
+    }, mockRoot);
+    await page.evaluate(() => detectCards());
+    await tab('transfer').click();
+    assert.equal(await el('heading').innerText(), 'На накопитель');
+    await tab('sync').click();
+    await el('installed-games').getByText('I-Ninja', {exact:true}).waitFor();
+    assert.equal(await el('locations').isVisible(), false);
+    await el('installed-games').getByRole('button',{name:'Проверить'}).click();
+    await page.waitForFunction(()=>!busy && document.getElementById('status').textContent.includes('game.iso'));
+    await el('installed-games').getByRole('button',{name:'Удалить…'}).click();
+    await page.getByRole('button',{name:'Отмена', exact:true}).last().click();
+    await fs.access(path.join(mockGame, 'game.iso'));
+    await el('installed-games').getByRole('button',{name:'Удалить…'}).click();
+    await page.getByRole('button',{name:'Удалить образ', exact:true}).click();
+    await page.waitForFunction(()=>document.getElementById('card-count').textContent.includes('Игр: 0'));
+    await app.evaluate(({app}) => {
+      process.getBuiltinModule('module').createRequire(app.getAppPath() + '/main.cjs')('./cards.cjs').discover = async () => [];
+    });
+    await page.evaluate(() => detectCards());
+    assert.equal(await tab('sync').isVisible(), false);
+    assert.equal(await tab('transfer').isVisible(), false);
     async function pick(button, title, selection, field) {
       // Exercise the real native dialog, including cancellation. Then supply a
       // deterministic selection through the same handler on the next click.
@@ -118,6 +148,11 @@ async function main() {
         await fs.writeFile(path.join(installed, 'game.iso'), header);
       }
     }
+    await app.evaluate(({app}, root) => {
+      process.getBuiltinModule('module').createRequire(app.getAppPath() + '/main.cjs')('./cards.cjs').discover =
+        async () => [{id:'fixture-usb',root,name:'USB'}];
+    }, mockRoot);
+    await page.evaluate(() => detectCards());
     await tab('transfer').click();
     await el('run').click();
     await modal.getByText('Игры для переноса', { exact: true }).waitFor();

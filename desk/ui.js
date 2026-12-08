@@ -542,6 +542,7 @@ async function refreshDevices() {
 $('refresh').onclick = refreshDevices;
 async function watchConnections() {
   if (
+    window.libraryTool === 'history' ||
     !state ||
     busy ||
     connectionCheck ||
@@ -595,5 +596,24 @@ for (const size of ['quick', 'full'])
     )
       await run('probe', { device: $('device').value, full: size === 'full' });
   };
-tab('games');
+const tool = window.libraryTool;
+if (['plan', 'storage', 'history'].includes(tool)) {
+  document.querySelector('header').hidden = true;
+  document.querySelector('main > .toolbar').hidden = tool === 'history';
+  $('devices').hidden = tool === 'history';
+  $('library').hidden = tool !== 'plan';
+  if (tool === 'plan') {
+    $('pickGames').hidden = $('backToPlan').hidden = false;
+    document.querySelector('[data-page="games"] h2').textContent = 'Выбор игр для переноса';
+    $('planHelp').textContent = 'Закреплённые игры останутся в плане при подборе по месту.';
+    $('pickGames').onclick = async () => {
+      tab('games');
+      await run('mainLibrary');
+    };
+    $('backToPlan').onclick = () => tab('plan');
+  }
+  tab(tool);
+} else {
+  tab('games');
+}
 run('state');

@@ -2,6 +2,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('wii', Object.freeze({
+  cards: () => ipcRenderer.invoke('cards'),
+  onCardsChanged: fn => ipcRenderer.on('cards-changed', fn),
+  cardAction: (action,id,arg) => ipcRenderer.invoke('card-action',action,id,arg),
   openLibrary: () => ipcRenderer.invoke('open-library'),
   gameTitles: () => ipcRenderer.invoke('game-titles'),
   state: () => ipcRenderer.invoke('state'),
