@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const { cardAction } = require('./card.cjs');
 
 test('card actions verify and remove only the selected game and preserve saves and siblings', async (t) => {
@@ -56,4 +57,27 @@ test('card actions verify and remove only the selected game and preserve saves a
   await act('remove', args(list.games.find((g) => g.kind === 'wii')));
   assert.deepEqual(await fs.readdir(path.join(root, 'wbfs')), []);
   assert.equal((await act('list')).games.length, 1);
+});
+
+test('macOS can remove a locked GameCube image after removing another game', { skip: process.platform !== 'darwin' }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wii-locked-image-'));
+  const first = 'games/Carbon/game.iso';
+  const second = 'games/Underground 2/game.iso';
+  const locked = path.join(root, second);
+  t.after(async () => {
+    if ((await fs.stat(locked).catch(() => null))?.isFile()) await execFile('/usr/bin/chflags', ['nouchg', locked]);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  for (const file of [first, second, 'saves/GUGE.raw']) {
+    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await fs.writeFile(path.join(root, file), 'fixture');
+  }
+  await execFile('/usr/bin/chflags', ['uchg', locked]);
+  for (const image of [first, second]) {
+    const list = await cardAction({}, 'list', root);
+    const game = list.games.find(g => g.images.includes(image));
+    await cardAction({}, 'remove', root, { token: list.token, folder: game.folder, key: game.key });
+  }
+  assert.equal((await cardAction({}, 'list', root)).games.length, 0);
+  assert.equal(await fs.readFile(path.join(root, 'saves/GUGE.raw'), 'utf8'), 'fixture');
 });
