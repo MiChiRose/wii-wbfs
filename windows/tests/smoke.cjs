@@ -41,7 +41,7 @@ async function main() {
     await page.locator('dialog[open] ol li').first().waitFor();
     await page.getByRole('button', { name: 'Понятно' }).click();
     assert.equal(await el('prompt').isVisible(), false);
-    const headings = { tiles: 'Плитки для Wii', transfer: 'На SD-карту', doctor: 'Игровой доктор', prepare: 'Подготовка игр' };
+    const headings = { tiles: 'Плитки для Wii', doctor: 'Игровой доктор', prepare: 'Подготовка игр' };
     for (const [mode, heading] of Object.entries(headings)) {
       await tab(mode).click();
       assert.equal(await el('heading').innerText(), heading);
@@ -59,6 +59,8 @@ async function main() {
       provider.discover = async () => [{id:'fixture-card',root,name:'WII-SD'}];
     }, mockRoot);
     await page.evaluate(() => detectCards());
+    await tab('transfer').click();
+    assert.equal(await el('heading').innerText(), 'На накопитель');
     await tab('sync').click();
     await el('installed-games').getByText('I-Ninja', {exact:true}).waitFor();
     assert.equal(await el('locations').isVisible(), false);
@@ -75,6 +77,7 @@ async function main() {
     });
     await page.evaluate(() => detectCards());
     assert.equal(await tab('sync').isVisible(), false);
+    assert.equal(await tab('transfer').isVisible(), false);
     async function pick(button, title, selection, field) {
       // Exercise the real native dialog, including cancellation. Then supply a
       // deterministic selection through the same handler on the next click.
@@ -145,6 +148,11 @@ async function main() {
         await fs.writeFile(path.join(installed, 'game.iso'), header);
       }
     }
+    await app.evaluate(({app}, root) => {
+      process.getBuiltinModule('module').createRequire(app.getAppPath() + '/main.cjs')('./cards.cjs').discover =
+        async () => [{id:'fixture-usb',root,name:'USB'}];
+    }, mockRoot);
+    await page.evaluate(() => detectCards());
     await tab('transfer').click();
     await el('run').click();
     await modal.getByText('Игры для переноса', { exact: true }).waitFor();

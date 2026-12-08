@@ -1,5 +1,5 @@
 'use strict';
-const syncTab = document.querySelector('[data-mode="sync"]');
+const driveTabs = document.querySelectorAll('[data-mode="transfer"], [data-mode="sync"]');
 let connectedCards = [],
   scanNumber = 0,
   refreshTimer,
@@ -13,7 +13,13 @@ async function detectCards() {
     const previous = currentCard?.id;
     connectedCards = cards;
     currentCard = cards.find((c) => c.id === previous) || cards[0];
-    syncTab.hidden = !currentCard;
+    for (const tab of driveTabs) tab.hidden = !currentCard;
+    if (!currentCard && mode === 'transfer') {
+      if (busy) await window.wii.cancel();
+      mode = 'prepare';
+      setStatus('Накопитель отключён.');
+      draw();
+    }
     get('card-choice').replaceChildren(...cards.map((c) => new Option(c.name, c.id)));
     get('card-choice').hidden = cards.length < 2;
     if (currentCard) get('card-choice').value = currentCard.id;
@@ -24,7 +30,7 @@ async function detectCards() {
       else {
         mode = 'prepare';
         ++scanNumber;
-        setStatus('Карта отключена.');
+        setStatus('Накопитель отключён.');
       }
       draw();
     }
@@ -107,7 +113,7 @@ async function loadInstalled() {
       del.onclick = () =>
         showPrompt(
           'Удалить «' + game.title + '»?',
-          'С карты «' +
+          'С накопителя «' +
             card.name +
             '» будут удалены файлы игры. Сохранения и плитка в меню Wii останутся.',
           [{ label: 'Отмена' }, { label: 'Удалить образ', run: () => act('remove') }],

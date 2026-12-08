@@ -95,7 +95,9 @@ async function list(root) {
   games.sort((a, b) => a.title.localeCompare(b.title, 'ru', { numeric: true }));
   return {
     token,
-    games: games.map(({ group, primary, ...g }) => g),
+    games: games.map(({ group, primary, ...g }) => ({
+      ...g, images: group.map(f => f.rel).filter(rel => /\.(iso|wbfs)$/i.test(rel)),
+    })),
     issues,
     free: (await space(root)).free,
   };

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -9,7 +10,12 @@ struct GameCubeMemoryCard {
     let disc: URL
     let byteCount: Int
     var existingSize: Int = 0
-    var requiredSpace: Int64 { existingSize == 0 ? Int64(byteCount) : 0 }
+    var incoming: GameCubeSaveCopy?
+    var sourceWarnings: [String] = []
+    var requiredSpace: Int64 {
+        if let incoming { return Int64(incoming.source.bytes + existingSize) }
+        return existingSize == 0 ? Int64(byteCount) : 0
+    }
 
     /// Inspect both redundant directory and allocation-table copies without editing saves.
     static func inspect(_ url: URL) throws -> String {
@@ -168,5 +174,170 @@ extension Batch {
             result.append(GameCubeMemoryCard(id: id, target: target, disc: disc, byteCount: 1 << (19 + code), existingSize: existing))
         }
         return result
+    }
+}
+
+struct SaveSource: Sendable {
+    let root: URL
+    let file: URL
+    let bytes: Int
+    let hash: Data
+}
+
+struct SaveOffer: Sendable {
+    let title: String
+    let destination: URL
+    let conflict: Bool
+    let candidates: [SaveSource]
+}
+
+struct GameCubeSaveTransfer: Sendable {
+    let roots: [URL]
+    let choose: @Sendable (SaveOffer) throws -> SaveSource?
+}
+
+struct GameCubeSaveCopy {
+    let source: SaveSource
+    let previousHash: Data?
+    let destinationVolume: UInt64
+
+    private static let limit = 16 * 1024 * 1024
+
+    static func read(_ url: URL) throws -> Data {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let reader = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var s = stat()
+        guard fstat(fd, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG, s.st_size <= limit else {
+            throw BatchIssue("Неподходящий файл виртуальной карты: " + url.lastPathComponent)
+        }
+        let data = try reader.read(upToCount: limit + 1) ?? Data()
+        guard data.count == s.st_size else { throw BatchIssue("Размер сохранения изменился. Повтори перенос.") }
+        return data
+    }
+
+    static func hash(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
+
+    static func hasProgress(_ data: Data) -> Bool {
+        guard data.count >= 0x6000 else { return false }
+        func counter(_ offset: Int) -> UInt16 {
+            (UInt16(data[offset + 0x1ffa]) << 8) | UInt16(data[offset + 0x1ffb])
+        }
+        let base = Int16(bitPattern: counter(0x4000) &- counter(0x2000)) > 0 ? 0x4000 : 0x2000
+        return (0..<127).contains { data[base + $0 * 64] != 0xff }
+    }
+
+    static func volume(_ root: URL) throws -> UInt64 {
+        let attributes = try FileManager.default.attributesOfItem(atPath: root.path)
+        guard let device = attributes[.systemNumber] as? NSNumber else {
+            throw BatchIssue("Накопитель недоступен.")
+        }
+        return device.uint64Value
+    }
+
+    func install(target: URL, staging: URL) throws -> (Int64, String?) {
+        let fm = FileManager.default
+        let folder = target.deletingLastPathComponent()
+        guard try Self.volume(folder.deletingLastPathComponent()) == destinationVolume,
+              (try? fm.destinationOfSymbolicLink(atPath: folder.path)) == nil,
+              (try? fm.destinationOfSymbolicLink(atPath: source.file.deletingLastPathComponent().path)) == nil else {
+            throw BatchIssue("Накопитель изменился. Выбери его заново.")
+        }
+        let payload = try Self.read(source.file)
+        guard Self.hash(payload) == source.hash else { throw BatchIssue("Исходное сохранение изменилось. Повтори перенос.") }
+        let temporary = staging.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: temporary) }
+        try payload.write(to: temporary, options: .withoutOverwriting)
+        let writer = try FileHandle(forWritingTo: temporary)
+        try writer.synchronize()
+        try writer.close()
+        guard try Self.read(temporary) == payload else { throw BatchIssue("Ошибка проверки копии сохранения.") }
+        _ = try GameCubeMemoryCard.inspect(temporary)
+        if !fm.fileExists(atPath: folder.path) { try fm.createDirectory(at: folder, withIntermediateDirectories: false) }
+        // FAT32 has no exclusive rename. Reserve a new filename, or lock the
+        // existing file, then publish the verified payload with a regular rename.
+        let creating = previousHash == nil
+        let flags = O_RDWR | O_NOFOLLOW | O_EXLOCK | O_NONBLOCK | (creating ? O_CREAT | O_EXCL : 0)
+        let fd = open(target.path, flags, 0o600)
+        guard fd >= 0 else { throw BatchIssue("Сохранение на накопителе изменилось или занято. Повтори перенос.") }
+        func ownsTarget() -> Bool {
+            var locked = stat(), current = stat()
+            return fstat(fd, &locked) == 0 && lstat(target.path, &current) == 0 &&
+                (current.st_mode & S_IFMT) == S_IFREG && locked.st_dev == current.st_dev && locked.st_ino == current.st_ino
+        }
+        var published = false
+        defer {
+            if creating && !published && ownsTarget() {
+                var entry = stat()
+                if fstat(fd, &entry) == 0 && entry.st_size == 0 { _ = unlink(target.path) }
+            }
+            close(fd)
+        }
+        let old = try Self.read(target)
+        guard creating ? old.isEmpty : Self.hash(old) == previousHash else {
+            throw BatchIssue("Сохранение на накопителе изменилось. Повтори перенос.")
+        }
+        var backup: String?
+        if !old.isEmpty {
+            let file = folder.appendingPathComponent(target.lastPathComponent + "." + UUID().uuidString + ".bak")
+            try old.write(to: file, options: .withoutOverwriting)
+            let output = try FileHandle(forWritingTo: file)
+            try output.synchronize()
+            try output.close()
+            guard try Self.read(file) == old else { throw BatchIssue("Ошибка проверки резервной копии сохранения.") }
+            backup = "saves/" + file.lastPathComponent
+        }
+        guard ownsTarget(), try Self.read(target) == old,
+              rename(temporary.path, target.path) == 0 else {
+            throw BatchIssue("Не удалось заменить сохранение. Прежняя копия сохранена на накопителе.")
+        }
+        published = true
+        return (Int64(payload.count + old.count), backup)
+    }
+}
+
+extension Batch {
+    func offerGameCubeSaves(_ cards: inout [GameCubeMemoryCard], selected: Set<String>?, root: URL) throws {
+        guard let saveTransfer else { return }
+        let roots = Set(saveTransfer.roots.map { $0.resolvingSymlinksInPath().standardizedFileURL })
+            .filter { $0.path != root.path }.sorted { $0.path < $1.path }
+        guard !roots.isEmpty else { return }
+        for i in cards.indices where selected?.contains(cards[i].id) ?? true {
+            try cancellation.check()
+            let file = cards[i].target, parts = ["saves", file.lastPathComponent]
+            var candidates: [SaveSource] = []
+            for other in roots {
+                do {
+                    let url = try checkedDestination(parts, in: other)
+                    guard files.fileExists(atPath: url.path) else { continue }
+                    let data = try GameCubeSaveCopy.read(url)
+                    if data.isEmpty { continue }
+                    _ = try GameCubeMemoryCard.inspect(url)
+                    guard GameCubeSaveCopy.hasProgress(data) else { continue }
+                    candidates.append(SaveSource(root: other, file: url, bytes: data.count, hash: GameCubeSaveCopy.hash(data)))
+                } catch { cards[i].sourceWarnings.append(other.lastPathComponent + " · " + file.lastPathComponent + ": " + BatchIssue.explain(error)) }
+            }
+            guard !candidates.isEmpty else { continue }
+            let previous: Data?
+            do { previous = try files.fileExists(atPath: file.path) ? GameCubeSaveCopy.read(file) : nil }
+            catch {
+                cards[i].sourceWarnings.append("Сохранение на приёмнике оставлено на месте. " + BatchIssue.explain(error))
+                continue
+            }
+            let previousHash = previous.map(GameCubeSaveCopy.hash)
+            candidates.removeAll { $0.hash == previousHash }
+            guard !candidates.isEmpty else { continue }
+            let title = cards[i].disc.deletingLastPathComponent().lastPathComponent
+            // A formatted card can exist before the game has made its first save.
+            // Treat unknown or damaged data as an existing save for confirmation.
+            let conflict = previous.map { data in
+                !data.isEmpty && (GameCubeSaveCopy.hasProgress(data) || (try? GameCubeMemoryCard.inspect(file)) == nil)
+            } ?? false
+            let offer = SaveOffer(title: title, destination: root, conflict: conflict, candidates: candidates)
+            let volume = try GameCubeSaveCopy.volume(root)
+            if let choice = try saveTransfer.choose(offer) {
+                cards[i].incoming = GameCubeSaveCopy(source: choice, previousHash: previousHash, destinationVolume: volume)
+            }
+        }
     }
 }

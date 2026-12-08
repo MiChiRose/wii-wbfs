@@ -216,7 +216,7 @@ async function publish(staging, root, paths, removals, update, signal, retain) {
       if (old) {
         if (!update.has(relative)) {
           if (await equalFiles(staged, target, signal)) continue;
-          throw new Error(`Файл «${relative}» уже есть и отличается. Для замены выбери «Обновить SD».`);
+          throw new Error(`Файл «${relative}» уже есть и отличается. Для замены выбери «Игры на накопителе».`);
         }
         const backup = path.join(prior, relative);
         await fs.mkdir(path.dirname(backup), { recursive: true });
@@ -309,7 +309,7 @@ async function runLibrary(input, context) {
         }
         if (equal) { preserved++; continue; }
         if (previous && mode === 'transfer') {
-          if (chosen) throw new Error(`На карте уже есть другой образ ${game.title}. Для замены выбери «Обновить SD».`);
+          if (chosen) throw new Error(`На карте уже есть другой образ ${game.title}. Для замены выбери «Игры на накопителе».`);
           differentImage = true;
           break;
         }
