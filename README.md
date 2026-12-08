@@ -7,8 +7,8 @@
 <p align="center"><strong>Подготовь игры Wii и GameCube на Mac или Windows и перенеси их на SD-карту или USB.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/MiChiRose/wii-wbfs/releases/tag/v1.11.1"><img src="docs/download.png" width="206" alt="Скачать Wii WBFS 1.11.1"></a><br>
-  <strong><a href="https://github.com/MiChiRose/wii-wbfs/releases/download/v1.11.1/Wii-WBFS-v1.11.1-installer.dmg">macOS · DMG</a>　·　<a href="https://github.com/MiChiRose/wii-wbfs/releases/download/v1.11.1/Wii-WBFS-Windows-x64-1.11.1.zip">Windows · ZIP</a></strong><br>
+  <a href="https://github.com/MiChiRose/wii-wbfs/releases/tag/v1.11.2"><img src="docs/download.png" width="206" alt="Скачать Wii WBFS"></a><br>
+  <strong><a href="https://github.com/MiChiRose/wii-wbfs/releases/download/v1.11.2/Wii-WBFS-v1.11.2-installer.dmg">macOS 1.11.2 · DMG</a>　·　<a href="https://github.com/MiChiRose/wii-wbfs/releases/download/v1.11.1/Wii-WBFS-Windows-x64-1.11.1.zip">Windows 1.11.1 · ZIP</a></strong><br>
   <sub>macOS 13+ (Apple Silicon и Intel) · Windows 10 (2004+) и 11 (x64) · Интерфейс на русском</sub>
 </p>
 
@@ -21,7 +21,9 @@
   <a href="https://github.com/MiChiRose/wii-wbfs/issues/new">Сообщить об ошибке</a>
 </p>
 
-**Что нового в 1.11.1.** На Mac и Windows открой **«Игры на накопителе»**, чтобы посмотреть содержимое SD или USB, проверить отдельную игру или освободить место под другую. Сохранения остаются на месте.
+**Что нового в 1.11.2 для Mac.** Если у файла игры на SD или USB стоит флажок Finder «Защита», приложение теперь снимает его при подтверждённом удалении образа. Сохранения и соседние игры остаются на накопителе.
+
+**Возможности 1.11.1.** На Mac и Windows открой **«Игры на накопителе»**, чтобы посмотреть содержимое SD или USB, проверить отдельную игру или освободить место под другую. Сохранения остаются на месте.
 
 На Mac раздел **«Мои игры»** запоминает папку библиотеки, в том числе на внешнем диске. При переносе игры GameCube между SD и USB приложение предложит взять с собой её индивидуальное сохранение.
 

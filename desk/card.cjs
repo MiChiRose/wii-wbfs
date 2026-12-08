@@ -183,7 +183,7 @@ async function cardAction(env, action, root, arg = {}, signal) {
       await fs.unlink(file);
     } catch (e) {
       if (e.code !== 'EPERM') throw e;
-      if (process.platform === 'darwin') await execFile('/bin/chflags', ['nouchg', file]);
+      if (process.platform === 'darwin') await execFile('/usr/bin/chflags', ['nouchg', file]);
       else if (process.platform === 'win32') await fs.chmod(file, 0o666);
       else throw e;
       await fs.unlink(file);
