@@ -110,7 +110,7 @@ async function buildRelease() {
     run(tar, ['-xf', engineSource, '-C', channels, '--strip-components', '1']);
     run('git', ['-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '-p0', '--directory=build/vendor/x-channel-manager-wii-main/src/lib/wad',
       'scripts/wiigsc-usb.patch'], { cwd: root });
-    run(tar, ['-xf', gxArchive, '-C', stage, 'Loaders/USBLoaderGXForwarder.dol']);
+    run(tar, ['-xf', gxArchive, '-C', stage, 'Loaders/USBLoaderGXForwarder.dol', 'Loaders/CFGUSBForwarder.dol']);
     await unpackWit(tar, stage);
     run(tar, ['-xf', electron, '-C', app]);
     await fs.rename(path.join(app, 'electron.exe'), path.join(app, 'Wii WBFS.exe'));
@@ -130,6 +130,9 @@ async function buildRelease() {
     const witRoot = path.join(stage, witFolder);
     await copyFiles(path.join(witRoot, 'bin'), tools, ['wit.exe', 'cygwin1.dll', 'cygcrypto-1.1.dll', 'cygncursesw-10.dll', 'cygz.dll']);
     await copyFiles(path.join(channels, 'assets', 'wiigsc-v1.1'), tiles, ['universal-base.wxd', 'USBLoaderGXForwarderSD.dol']);
+    const cfgDol = path.join(stage, 'Loaders', 'CFGUSBForwarder.dol');
+    if (await sha256(cfgDol) !== '7080f8e904c597cb63f647bacfb86a9545b2b131e42b2712a9304a0f6b0a422e') throw new Error('Некорректный CFG forwarder.');
+    await fs.copyFile(cfgDol, path.join(tiles, 'CFGUSBForwarder.dol'));
     const usbDol = path.join(stage, 'Loaders', 'USBLoaderGXForwarder.dol');
     if (await sha256(usbDol) !== 'ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671') throw new Error('Некорректный USB forwarder.');
     await fs.copyFile(usbDol, path.join(tiles, 'USBLoaderGXForwarder.dol'));

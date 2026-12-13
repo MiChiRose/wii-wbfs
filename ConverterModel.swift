@@ -207,8 +207,9 @@ final class ConverterModel: ObservableObject {
                     if createLibrary { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
                     return try Batch(tool: tool, cancellation: signal).run(source: images[0].deletingLastPathComponent(),
                             parent: root, verifyPrepared: true, inputImages: images) { progress in
-                        Task { @MainActor in
-                            if self.runID == id { self.status = .running(progress) }
+                        DispatchQueue.main.async {
+                            guard self.runID == id, !signal.wasRequested else { return }
+                            self.status = .running(progress)
                         }
                     }
                 }.value
@@ -232,6 +233,7 @@ final class ConverterModel: ObservableObject {
         }
     }
     @Published var cardWorking = false
+    @Published var discRequest: DiscRequest?
     @Published private(set) var activeCardID: String?
     @Published private(set) var importingToCard = false
     @Published private(set) var importFiles: [URL] = []
@@ -588,7 +590,7 @@ final class ConverterModel: ObservableObject {
                     ) : nil
                     defer { if let activity { ProcessInfo.processInfo.endActivity(activity) } }
                     func updateProgress(_ progress: BatchProgress) {
-                        Task { @MainActor [weak self] in
+                        DispatchQueue.main.async { [weak self] in
                             guard let self, self.runID == id, !signal.wasRequested else { return }
                             self.status = .running(progress)
                         }

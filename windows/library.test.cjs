@@ -193,6 +193,22 @@ test('packaged WIT converts a synthetic Wii ISO into WBFS in a Unicode path', {
   assert.equal(prepared.written, 2);
   const wbfs = path.join(prepared.root, 'wbfs', 'Fixture Wii [WIIT01]', 'WIIT01.wbfs');
   assert.match(await wit('ID6', wbfs), /WIIT01/);
+  const task = { mode: 'tiles', source: prepared.root };
+  const ctx = { wit, makeTileBuilder: async (_key, _root, _source, route) => ({
+    make: async game => { assert.equal(game.kind, 'wii'); return Buffer.from(route); },
+    save: async () => {}
+  }) };
+  const old = path.join(prepared.root, 'wad', 'Wii Game Tiles', 'Fixture Wii [WIIT01].wad');
+  await fs.mkdir(path.dirname(old), { recursive: true });
+  await fs.writeFile(old, 'GX');
+  for (const [storage, folder] of [['cfg-sd','CFG SD'], ['cfg-usb','CFG USB']]) {
+    const outcome = await runLibrary({ ...task, storage }, ctx);
+    assert.equal(outcome.tiles, 1);
+    assert.equal(await fs.readFile(path.join(prepared.root, 'wad', folder, path.basename(old)), 'utf8'), storage);
+    assert.equal((await runLibrary({ ...task, storage }, ctx)).tiles, 0);
+    assert.equal(await fs.readFile(old, 'utf8'), 'GX');
+  }
+  await assert.rejects(runLibrary({ ...task, storage: 'typo' }, ctx), /загрузчик/);
 });
 
 test('packaged WIT sees standalone Windows ISO filenames', {

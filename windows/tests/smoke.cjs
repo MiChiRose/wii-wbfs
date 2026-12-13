@@ -115,6 +115,10 @@ async function main() {
     await pick('destination', 'Выбери папку или накопитель', destination, 'destination-path');
     assert.ok(await el('run').isEnabled());
     await el('tiles').check();
+    for (const [route, folder] of [['cfg-sd', 'CFG SD'], ['cfg-usb', 'CFG USB']]) {
+      await el('storage').selectOption(route);
+      assert.ok((await el('storage-path').innerText()).startsWith('wad/' + folder + '/'));
+    }
     for (const [storage, folder] of [['usb', 'wad/Wii Game Tiles USB/'], ['sd', 'wad/Wii Game Tiles/']]) {
       await el('storage').selectOption(storage);
       assert.equal(await el('storage-path').innerText(), folder);

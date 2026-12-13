@@ -11,7 +11,7 @@ struct WBFSApp: App {
         Window("Wii WBFS", id: "main") {
             ConverterView(theme: theme, tutorial: tutorial)
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowStyle(.titleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 925, height: 636)
         .commands {
@@ -289,6 +289,7 @@ struct ConverterView: View {
                         .frame(maxWidth: .infinity)
                         .id("tutorial-top")
                     }
+                    .clipped()
                     .task(id: showingTutorial) {
                         if showingTutorial { reader.scrollTo("tutorial-top", anchor: .top) }
                     }
@@ -313,6 +314,9 @@ struct ConverterView: View {
         .onAppear {
             model.refreshDrives()
             tutorial.showOnFirstLaunch()
+        }
+        .sheet(item: $model.discRequest) { request in
+            DiscWriterView(request: request)
         }
         .sheet(item: $model.prepareConflict) { conflict in
             PrepareConflictSheet(conflict: conflict, palette: palette) { update in
@@ -376,6 +380,10 @@ struct ConverterView: View {
                                     active: model.showingLibrary, palette: palette.sidebar) {
                             model.clearMessage()
                             model.showingLibrary = true
+                        }.disabled(model.busy)
+                        PlaceButton(title: "Запись дисков", detail: nil, icon: "opticaldisc",
+                                    active: false, palette: palette.sidebar) {
+                            model.discRequest = DiscRequest(library: model.libraryAvailable ? model.libraryRoot : nil)
                         }.disabled(model.busy)
                         Menu {
                             ForEach(LibraryWindow.Tool.allCases, id: \.self) { tool in
@@ -770,12 +778,27 @@ struct ConverterView: View {
                         Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 59)
                     }
                     VStack(alignment: .leading, spacing: 10) {
-                        Picker("Откуда плитки запускают игры", selection: $model.tileStorage) {
-                            ForEach(WiiTileStorage.allCases, id: \.self) { storage in
-                                Text(storage.title).tag(storage)
-                            }
+                        Picker("Загрузчик плиток", selection: Binding(
+                            get: { model.tileStorage.usesCFG },
+                            set: { model.tileStorage = .route(cfg: $0, usb: model.tileStorage.usesUSB) }
+                        )) {
+                            Text("USB Loader GX").tag(false)
+                            Text("CFG USB Loader").tag(true)
                         }
                         .pickerStyle(.segmented)
+                        Picker("Откуда запускать игры", selection: Binding(
+                            get: { model.tileStorage.usesUSB },
+                            set: { model.tileStorage = .route(cfg: model.tileStorage.usesCFG, usb: $0) }
+                        )) {
+                            Text("SD-карта").tag(false)
+                            Text("USB-флешка").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        if model.tileStorage.usesCFG {
+                            Text("Только игры Wii на первом разделе FAT32. Для запуска нужен apps/USBLoader/boot.dol. Плитки появятся в wad/\(model.tileStorage.folderName). Для GameCube выбери GX.")
+                                .font(.system(size: 12)).foregroundStyle(palette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         HStack {
                             let hasKey = model.hasKeyFile
                             Text(hasKey ? "Ключ BootMii найден" : "Подключи SD-карту с keys.bin или выбери файл на Mac.")
@@ -887,21 +910,7 @@ struct ConverterView: View {
                             : "Существующие файлы сохраняются."
             statusLine("checkmark.shield", message, tint: palette.muted)
         case let .running(progress):
-            HStack(spacing: 9) {
-                Text(progress?.activity ?? "Проверяю папки и файлы…")
-                    .font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 6)
-                if let progress {
-                    Text("\(progress.completed) из \(progress.total)")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.muted)
-                }
-            }
-            if let progress, progress.total > 0, progress.completed > 0 {
-                ProgressView(value: Double(progress.completed), total: Double(progress.total))
-            } else {
-                ProgressView()
-            }
+            BatchProgressView(progress: progress, placeholder: "Проверяю папки и файлы…", palette: palette)
         case .cancelling:
             statusLine("stop.circle", model.mode == .doctor ? "Останавливаю проверку…" : "Отменяю и убираю незавершённую копию…",
                        tint: palette.muted)
@@ -996,6 +1005,43 @@ struct ConverterView: View {
         Label(message, systemImage: image)
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(tint)
+    }
+}
+
+struct BatchProgressView: View {
+    let progress: BatchProgress?
+    let placeholder: String
+    let palette: Palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(progress?.activity ?? placeholder)
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 6)
+                if let progress, progress.total > 0 {
+                    Text("\(progress.completed) из \(progress.total)")
+                        .font(.caption.monospacedDigit()).foregroundStyle(palette.muted)
+                }
+            }
+            if let file = progress?.file {
+                ProgressView(value: file.size == 0 ? 1 : Double(file.written) / Double(file.size))
+                    .accessibilityLabel("Копирование файла")
+                Text("Скопировано \(megabytes(file.written)) из \(megabytes(file.size)) МБ · Осталось \(megabytes(file.size - file.written)) МБ")
+                    .font(.caption.monospacedDigit()).foregroundStyle(palette.muted)
+            } else if let progress, progress.total > 0, progress.completed > 0 {
+                ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                    .accessibilityLabel("Ход операции")
+            } else {
+                ProgressView().accessibilityLabel(progress?.activity ?? placeholder)
+            }
+        }
+        .progressViewStyle(.linear)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func megabytes(_ bytes: Int64) -> String {
+        (Double(bytes) / 1_000_000).formatted(.number.locale(Locale(identifier: "ru_RU")).precision(.fractionLength(0...2)))
     }
 }
 

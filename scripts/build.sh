@@ -77,12 +77,15 @@ cp "$channels/assets/wiigsc-v1.1/"{universal-base.wxd,USBLoaderGXForwarderSD.dol
 unzip -p "$downloads/wiigsc-1.1.zip" 'Loaders/USBLoaderGXForwarder.dol' > "$tiles/USBLoaderGXForwarder.dol"
 printf '%s  %s\n' ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671 \
     "$tiles/USBLoaderGXForwarder.dol" | shasum -a 256 -c --status
+unzip -p "$downloads/wiigsc-1.1.zip" 'Loaders/CFGUSBForwarder.dol' > "$tiles/CFGUSBForwarder.dol"
+printf '%s  %s\n' 7080f8e904c597cb63f647bacfb86a9545b2b131e42b2712a9304a0f6b0a422e \
+    "$tiles/CFGUSBForwarder.dol" | shasum -a 256 -c --status
 cp "$downloads/usbloadergx-uneo.wad" "$tiles/loader-banner.wad"
 cp "$channels/THIRD_PARTY_NOTICES.md" "$notices/X-Channel Manager Wii notices.md"
 cp "$downloads/x-channel-manager.tar.gz" "$notices/x-channel-manager-wii-source.tar.gz"
 cp "$node_deps/node_modules/aes-js/LICENSE.txt" "$notices/aes-js license.txt"
 cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
-tar --exclude=node_modules -czf "$notices/Wii WBFS source.tar.gz" Info.plist Icon.swift LibraryWindow.swift InstalledCardView.swift WBFSApp.swift ConverterModel.swift \
+tar --exclude=node_modules -czf "$notices/Wii WBFS source.tar.gz" Info.plist Icon.swift LibraryWindow.swift InstalledCardView.swift DiscWriter.swift WBFSApp.swift ConverterModel.swift \
     Batch.swift GameCubeBanner.swift GameCubeMemoryCards.swift RussianPatches.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift TileEngine.ts LICENSE THIRD_PARTY_NOTICES.md README.md Assets docs scripts desk windows
 
 NODE_PATH="$node_deps/node_modules" "$node_deps/node_modules/.bin/esbuild" TileEngine.ts \
@@ -103,7 +106,7 @@ iconutil -c icns "$iconset" -o "$resources/WiiWBFSIcon.icns"
 for arch in arm64 x86_64; do
     swiftc -swift-version 6 -warnings-as-errors -O -target "${arch}-apple-macosx13.0" \
         -module-cache-path "$cache/SwiftModuleCache" \
-        Batch.swift GameCubeBanner.swift GameCubeMemoryCards.swift RussianPatches.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift LibraryWindow.swift InstalledCardView.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
+        Batch.swift GameCubeBanner.swift GameCubeMemoryCards.swift RussianPatches.swift ConverterModel.swift WiiTiles.swift AppearanceMaterials.swift Tutorial.swift LibraryWindow.swift InstalledCardView.swift DiscWriter.swift WBFSApp.swift -o "$stage/WiiWBFS-$arch"
 done
 lipo -create "$stage/WiiWBFS-arm64" "$stage/WiiWBFS-x86_64" -output "$macos/WiiWBFS"
 codesign --force --sign - "$macos/wit"
