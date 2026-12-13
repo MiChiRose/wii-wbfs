@@ -1,10 +1,41 @@
 --- modern-generator.ts
 +++ modern-generator.ts
-@@ -262,4 +262,5 @@
-   const sourceSha256 = await sha256Hex(forwarderDol);
+@@ -49,0 +50 @@
++  cfgDevice?: "sdhc" | "usb";
+@@ -152 +153 @@
+-  const forwarderPatch = await patchModernWiiGscGxSdForwarder(input.gxSdForwarderDol, gameId);
++  const forwarderPatch = await patchModernWiiGscGxSdForwarder(input.gxSdForwarderDol, gameId, input.cfgDevice);
+@@ -260 +261,2 @@
+-  gameId: string
++  gameId: string,
++  cfgDevice?: "sdhc" | "usb"
+@@ -263,2 +265,4 @@
 -  if (sourceSha256 !== MODERN_WIIGSC_GX_SD_FORWARDER_SHA256) {
 -    throw new Error(`Modern WiiGSC GX-SD forwarder hash mismatch: ${sourceSha256}.`);
-+  const usbForwarderSha256 = "ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671";
-+  if (sourceSha256 !== MODERN_WIIGSC_GX_SD_FORWARDER_SHA256 && sourceSha256 !== usbForwarderSha256) {
-+    throw new Error(`Modern WiiGSC GX forwarder hash mismatch: ${sourceSha256}.`);
-   }
++  const usbSha = "ff31340547ddf9eaad6ccc10491333fe59770d0fe978fc233e504c0399d7d671";
++  const cfgSha = "7080f8e904c597cb63f647bacfb86a9545b2b131e42b2712a9304a0f6b0a422e";
++  if (cfgDevice ? sourceSha256 !== cfgSha : ![MODERN_WIIGSC_GX_SD_FORWARDER_SHA256, usbSha].includes(sourceSha256)) {
++    throw new Error("Unknown WiiGSC forwarder for this loader.");
+@@ -269 +273 @@
+-  const configPlaceholder = asciiBytes(MODERN_WIIGSC_GX_SD_CONFIG_PLACEHOLDER);
++  const configPlaceholder = asciiBytes(cfgDevice ? "CFGCNF" : MODERN_WIIGSC_GX_SD_CONFIG_PLACEHOLDER);
+@@ -276 +280 @@
+-    throw new Error(`Expected one ${MODERN_WIIGSC_GX_SD_CONFIG_PLACEHOLDER} placeholder; found ${configOffsets.length}.`);
++    throw new Error(`Expected one configuration placeholder; found ${configOffsets.length}.`);
+@@ -287 +291,12 @@
+-  patched[configOffset + 15] = asciiCode("0");
++  if (cfgDevice) {
++    // WiiGSC 1.1: 13-byte header, then space-delimited argv. ID6 goes in argv[1].
++    // Direct start resets the device to USB before parsing these options.
++    if (cfgDevice !== "sdhc" && cfgDevice !== "usb") throw new Error("Invalid CFG device.");
++    const args = asciiBytes("device=" + cfgDevice + " partition=FAT1 intro=0");
++    const start = configOffset + 13;
++    if (start + 128 > patched.length || args.length >= 128) throw new Error("Invalid CFG argument field.");
++    patched.fill(0, start, start + 128);
++    patched.set(args, start);
++  } else {
++    patched[configOffset + 15] = asciiCode("0");
++  }
+@@ -302 +317 @@
+-    appPathMarkerCount: findAll(patched, asciiBytes("apps/usbloader_gx/boot.dol")).length,
++    appPathMarkerCount: findAll(patched, asciiBytes(cfgDevice ? "apps/usbloader/boot.dol" : "apps/usbloader_gx/boot.dol")).length,

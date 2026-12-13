@@ -54,7 +54,10 @@ function draw() {
   get('tiles-row').hidden = mode === 'tiles';
   get('storage-row').hidden = mode === 'prepare' && !get('tiles').checked;
   get('storage').disabled = busy;
-  get('storage-path').textContent = get('storage').value === 'usb' ? 'wad/Wii Game Tiles USB/' : 'wad/Wii Game Tiles/';
+  const route = get('storage').value;
+  const folders = { sd: 'Wii Game Tiles', usb: 'Wii Game Tiles USB', 'cfg-sd': 'CFG SD', 'cfg-usb': 'CFG USB' };
+  get('storage-path').textContent = 'wad/' + folders[route] + '/' +
+    (route.startsWith('cfg-') ? ' · Только Wii, FAT1. Нужен apps/USBLoader/boot.dol. Для GameCube выбери GX.' : '');
   get('key-row').hidden = mode !== 'tiles' && !get('tiles').checked;
   get('run').disabled = busy || !paths.source || (card && !(installed ? currentCard : paths.destination));
   get('cancel').hidden = !busy;

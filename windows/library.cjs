@@ -8,7 +8,8 @@ const path = require('node:path');
 const { FAT32_LIMIT, check, describe, diagnose, extension, imageEntries, partNumber, stem, verify, withISO } = require('./images.cjs');
 
 const { shortcutIdentity } = require('./tiles.cjs');
-const tileFolder = storage => storage === 'usb' ? 'Wii Game Tiles USB' : 'Wii Game Tiles';
+const tileFolders = new Map([['sd', 'Wii Game Tiles'], ['usb', 'Wii Game Tiles USB'], ['cfg-sd', 'CFG SD'], ['cfg-usb', 'CFG USB']]);
+const tileFolder = storage => tileFolders.get(storage);
 const MODES = new Set(['prepare', 'tiles', 'transfer', 'sync', 'doctor']);
 const TILE_RESERVE = 18 * 1024 * 1024;
 const idSuffix = / \[([A-Z0-9]{6})\]$/i;
@@ -251,7 +252,9 @@ async function runLibrary(input, context) {
   if (mode === 'doctor') return { status: 'diagnosed', findings: await diagnose(source, wit, context) };
   if (!(await fs.stat(source)).isDirectory()) throw new Error('Выбери папку с играми.');
 
-  const storage = input.storage === 'usb' ? 'usb' : 'sd';
+  const storage = input.storage ?? 'sd';
+  if (!tileFolders.has(storage)) throw new Error('Выбери загрузчик и накопитель.');
+  const cfg = storage.startsWith('cfg-');
   const card = mode === 'transfer' || mode === 'sync';
   const tilesOnly = mode === 'tiles';
   const parent = tilesOnly ? source : await fs.realpath(input.destination);
@@ -271,6 +274,9 @@ async function runLibrary(input, context) {
   progress(0, 0, 'Ищу образы игр…');
   const sourceGames = await catalog(source, wit, signal, tilesOnly || mode === 'transfer', storage);
   if (!sourceGames.collection.size) throw new Error('В папке не найдено подходящих игр.');
+  if (tilesOnly && cfg && ![...sourceGames.collection.values()].some(game => game.kind === 'wii')) {
+    throw new Error('В папке только игры GameCube. Для их плиток выбери USB Loader GX.');
+  }
   const destinationGames = fresh ? { collection: new Map(), wads: new Map() }
     : tilesOnly ? sourceGames : await catalog(root, wit, signal, true, storage);
   const chosen = Array.isArray(selected) ? new Set(selected) : null;
@@ -284,7 +290,8 @@ async function runLibrary(input, context) {
     if (!game.discs.has(0) && !existing?.discs.has(0)) {
       throw new Error(`Для второго диска ${game.title} добавь первый диск.`);
     }
-    const wad = sourceGames.wads.get(game.id);
+    const supported = !(cfg && game.kind === 'gc');
+    const wad = supported && sourceGames.wads.get(game.id);
     const existingWad = destinationGames.wads.get(game.id);
     const folder = existing?.folder ?? game.folder ?? `${game.title} [${game.id}]`;
     if (!folder) throw new Error('Не удалось выбрать папку игры.');
@@ -320,7 +327,7 @@ async function runLibrary(input, context) {
       groups.push({ key, game, plans: [], differentImage });
       continue;
     }
-    const refresh = Boolean(tilesOnly && existingWad && game.kind === 'gc');
+    const refresh = Boolean(supported && tilesOnly && existingWad && game.kind === 'gc');
     let carryWad = !tilesOnly && !existingWad ? wad : null;
     let replaceWad = false;
     if (card && game.kind === 'gc' && wad && existingWad && !(await equalFiles(wad.file, existingWad.file, signal))) {
@@ -332,7 +339,7 @@ async function runLibrary(input, context) {
       replaceWad = true;
       carryWad = wad;
     }
-    const generate = (tilesOnly || createTiles) && (!existingWad || refresh) && !carryWad &&
+    const generate = supported && (tilesOnly || createTiles) && (!existingWad || refresh) && !carryWad &&
       game.discs.has(0) && (tilesOnly || card || plans.length > 0);
     groups.push({ key, game, folder, plans, generate, refresh, replaceWad, existingWad, wad: carryWad });
   }

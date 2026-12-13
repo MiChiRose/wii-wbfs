@@ -2,6 +2,15 @@ import Foundation
 import SwiftUI
 
 private struct CardGame: Decodable, Identifiable {
+    @MainActor
+    func discButton(_ model: ConverterModel, root: URL) -> some View {
+        Button {
+            model.discRequest = DiscRequest(title: title, code: code, images: images.map { root.appendingPathComponent($0) })
+        } label: {
+            Image(systemName: "opticaldisc").accessibilityLabel("Записать на диск " + title)
+        }.disabled(model.busy || images.isEmpty).help("Подготовить ISO или записать игру на DVD")
+    }
+
     let key, folder, kind, code, title: String
     let images: [String]
     let bytes: Int64
@@ -14,6 +23,15 @@ private struct CardContents: Decodable {
     let free: Int64
     let issues: [String]
 }
+extension DiscRequest {
+    static func libraryChoices(at root: URL) async throws -> [DiscRequest] {
+        let list = try await CardReader.call(CardContents.self, "list", at: root)
+        return list.games.filter { !$0.images.isEmpty }.map { game in
+            DiscRequest(title: game.title, code: game.code, images: game.images.map { root.appendingPathComponent($0) })
+        }
+    }
+}
+
 private struct CardMessage: Decodable { let text: String }
 private struct CardPixels: Decodable { let w, h: Int; let data: Data }
 
@@ -100,6 +118,7 @@ struct InstalledCardView: View {
                                 }
                             }.fixedSize()
                         }
+                        game.discButton(model, root: card.url)
                         Button("Проверить") { perform("check", game: game) }
                         Button(role: .destructive) { pendingRemoval = game } label: {
                             Image(systemName: "trash").accessibilityLabel("Удалить " + game.title)
@@ -236,7 +255,10 @@ struct LocalGamesView: View {
             }
             switch model.status {
             case .running(let progress):
-                HStack { ProgressView().controlSize(.small); Text(progress?.activity ?? "Добавляю игры…"); Button("Отменить") { model.cancel() } }
+                HStack(spacing: 12) {
+                    BatchProgressView(progress: progress, placeholder: "Добавляю игры…", palette: palette)
+                    Button("Отменить") { model.cancel() }
+                }
             case .done(let result):
                 Text("Готово · добавлено: \(result.converted + result.copiedWii + result.gameCube), уже в библиотеке: \(result.skippedExisting)")
             case .error(let text): Text(text).textSelection(.enabled)
@@ -256,6 +278,7 @@ struct LocalGamesView: View {
                             Text("\(game.kind == "gc" ? "GameCube" : "Wii") · \(game.code)").font(.caption)
                         }
                         Spacer()
+                        game.discButton(model, root: model.libraryRoot)
                         if let drive = model.activeCard, loadedDriveID == drive.cardID, let installed {
                             let matches = installed.games.filter { !$0.code.isEmpty && $0.code == game.code && $0.kind == game.kind }
                             if let match = matches.first {

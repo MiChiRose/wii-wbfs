@@ -6,10 +6,23 @@ enum WiiTileStorage: String, CaseIterable, Sendable {
     case sd
     case usb
 
-    var title: String { self == .sd ? "SD-карта" : "USB-флешка" }
-    var folderName: String { self == .sd ? "Wii Game Tiles" : "Wii Game Tiles USB" }
+    case cfgSD = "cfg-sd"
+    case cfgUSB = "cfg-usb"
+
+    var usesCFG: Bool { self == .cfgSD || self == .cfgUSB }
+    var usesUSB: Bool { self == .usb || self == .cfgUSB }
+    static func route(cfg: Bool, usb: Bool) -> Self {
+        cfg ? (usb ? .cfgUSB : .cfgSD) : (usb ? .usb : .sd)
+    }
+    var folderName: String {
+        if usesCFG { return usesUSB ? "CFG USB" : "CFG SD" }
+        return usesUSB ? "Wii Game Tiles USB" : "Wii Game Tiles"
+    }
     var path: [String] { ["wad", folderName] }
-    var forwarderName: String { self == .sd ? "USBLoaderGXForwarderSD.dol" : "USBLoaderGXForwarder.dol" }
+    var forwarderName: String {
+        if usesCFG { return "CFGUSBForwarder.dol" }
+        return usesUSB ? "USBLoaderGXForwarder.dol" : "USBLoaderGXForwarderSD.dol"
+    }
 }
 
 struct WiiTile {
@@ -84,6 +97,9 @@ final class WiiTileBuilder: WiiTileBuilding {
     }
 
     func make(_ tile: WiiTile, gameBanner: Data?) throws -> (wad: Data, standardBanner: Bool) {
+        guard !tile.gameCube || !storage.usesCFG else {
+            throw BatchIssue("Для плиток GameCube выбери USB Loader GX.")
+        }
         // These discs have banners known to cause trouble when used as channel banners.
         let candidate: String?
         if tile.gameCube {

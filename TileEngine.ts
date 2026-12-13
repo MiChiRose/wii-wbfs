@@ -49,7 +49,8 @@ Object.defineProperty(globalThis, "crypto", {
 
 async function buildTile(gameId: string, channelId: string, title: string, encodedBanner: string,
                          base: string, forwarder: string, key: string, storage: string): Promise<string> {
-  if (storage !== "sd" && storage !== "usb") {
+  const cfgDevice = storage === "cfg-sd" ? "sdhc" : storage === "cfg-usb" ? "usb" : undefined;
+  if (!cfgDevice && storage !== "sd" && storage !== "usb") {
     throw new Error("Выбери SD-карту или USB-флешку для запуска плитки.");
   }
   const openingBnr = decode(encodedBanner);
@@ -58,11 +59,20 @@ async function buildTile(gameId: string, channelId: string, title: string, encod
   }
   const result = await buildModernProductionChannelWad({
     gameId, channelId, discTitle: title, channelTitle: title, openingBnr,
-    modernBaseWad: decode(base), gxSdForwarderDol: decode(forwarder), commonKey: decode(key)
+    modernBaseWad: decode(base), cfgDevice, gxSdForwarderDol: decode(forwarder), commonKey: decode(key)
   });
   if (!Object.values(result.checks).every(Boolean) || !result.forwarder.dolValid ||
       result.forwarder.appPathMarkerCount === 0 || result.forwarder.sdModeMarkerCount !== (storage === "sd" ? 1 : 0)) {
     throw new Error("WAD не прошёл проверку содержимого.");
+  }
+  if (cfgDevice) {
+    const bytes = result.patchedForwarderDol;
+    const { configPlaceholderOffset, discPlaceholderOffset, dolLengthChanged } = result.forwarder;
+    const matches = (at: number, s: string) => [...s].every((c, i) => bytes[at + i] === c.charCodeAt(0));
+    if (dolLengthChanged || !matches(discPlaceholderOffset, gameId) ||
+        !matches(configPlaceholderOffset, "CFGCNF0000000device=" + cfgDevice + " partition=FAT1 intro=0\0")) {
+      throw new Error("Ошибка проверки параметров прямого запуска CFG.");
+    }
   }
   return encode(result.wad);
 }

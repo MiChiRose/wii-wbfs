@@ -139,7 +139,7 @@ function setupHandlers(window) {
       if (!cardTarget) return {status:'error', message:'Подключи выбранную карту.'};
     }
     const request = {
-      ...state, mode, storage: options?.storage === 'usb' ? 'usb' : 'sd',
+      ...state, mode, storage: options?.storage ?? 'sd',
       destination: mode === 'prepare' ? state.destination ?? (state.source && path.dirname(state.source)) : cardTarget?.root ?? state.destination,
       createTiles: options?.tiles === true, verifyImages: options?.verify === true,
       choice: ['new', 'merge'].includes(choice) ? choice : undefined,

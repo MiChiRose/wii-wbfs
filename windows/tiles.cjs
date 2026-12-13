@@ -79,7 +79,7 @@ async function createTileBuilder({ key: file, root, source, assets, preferences,
   if (!key) return null;
   const encoded = async name => (await fs.readFile(path.join(assets, name))).toString('base64');
   const [base, forwarder, loader, script] = await Promise.all([
-    encoded('universal-base.wxd'), encoded(storage === 'usb' ? 'USBLoaderGXForwarder.dol' : 'USBLoaderGXForwarderSD.dol'),
+    encoded('universal-base.wxd'), encoded(storage.startsWith('cfg-') ? 'CFGUSBForwarder.dol' : storage === 'usb' ? 'USBLoaderGXForwarder.dol' : 'USBLoaderGXForwarderSD.dol'),
     encoded('loader-banner.wad'), fs.readFile(path.join(assets, 'tile-engine.js'), 'utf8')
   ]);
   const { sandbox, invoke } = loadEngine(script);
@@ -90,6 +90,7 @@ async function createTileBuilder({ key: file, root, source, assets, preferences,
   return {
     async make(game, title, disc, staging, refreshing = false) {
       check(signal);
+      if (storage.startsWith('cfg-') && game.kind === 'gc') throw new Error('Для плиток GameCube выбери USB Loader GX.');
       let banner = standard;
       if (game.kind === 'gc' || !/^(SBL|SSQ)/.test(game.id)) {
         const folder = await fs.mkdtemp(path.join(staging, '.banner-'));
